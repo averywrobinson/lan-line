@@ -59,13 +59,24 @@ sealed partial class MainWindow
         ApplyEdgeDrop();
     }
 
+    string? _advertisedIp;
+
+    /// <summary>Bonjour (beta.12): an iPhone finds this PC again after either of them moved to another network.</summary>
+    void StartBonjour()
+    {
+        if (_hub == null || Bonjour.LocalHostName() is not { } host) return;
+        var ip = _advertisedIp = Discovery.LocalAddresses().FirstOrDefault();
+        var name = MyName;
+        _hub.StartBonjour(host, (port, txt) => DnsSd.Register(name, host, port, txt, ip));
+    }
+
     /// <summary>One Hub for all partners: it listens for those that dial us, dials those we dial, answers discovery.</summary>
     void StartHub()
     {
         var hc = new HubConfig
         {
             Name = MyName, DeviceId = _device.DeviceId, DownloadDir = Arg(_args, "--downloads") ?? LanLineConfig.DownloadsDir, Port = Port,
-            AppVersion = MyVersion, LatestKnown = SavedLatest(), Advertise = [.. Discovery.LocalAddresses()],
+            AppVersion = MyVersion, LatestKnown = SavedLatest(), Advertise = Bonjour.Addresses(Discovery.LocalAddresses(), Bonjour.LocalHostName()),   // beta.12: + the .local name
             OutboxPath = OutboxFile,
         };
         Outbox.SweepUnsent(PastedDir, OutboxFile, TimeSpan.FromDays(7));   // the feed's thumbnails use these too
@@ -76,9 +87,15 @@ sealed partial class MainWindow
         _statusText = _device.Peers.Count == 0 ? "Not paired yet" : "Starting…";
         _hub.Start();
         _hub.StartResponder();
+        StartBonjour();
         // Partners we dial that moved (DHCP) are found again by pair id or device id.
         _rediscover = new DispatcherTimer { Interval = TimeSpan.FromSeconds(20) };
-        _rediscover.Tick += async (_, _) => { if (_hub != null) await _hub.FindMoved(); };
+        _rediscover.Tick += async (_, _) =>
+        {
+            if (_hub == null) return;
+            if (Discovery.LocalAddresses().FirstOrDefault() != _advertisedIp) StartBonjour();   // a new network: advertise the new address
+            await _hub.FindMoved();
+        };
         _rediscover.Start();
         RefreshStatus();
     }
@@ -261,7 +278,7 @@ sealed partial class MainWindow
         m.Items.Add(new Separator());
         var tour = new MenuItem { Header = "Welcome tour" };
         tour.Click += (_, _) => { if (_showingSettings) CloseSettings(); ShowTour(0); };
-        m.Items.Add(check);
+        if (!StorePackage.IsPackaged) m.Items.Add(check);   // the Store updates its own copy (beta.12)
         m.Items.Add(keys);
         m.Items.Add(tour);
         return m;
@@ -396,7 +413,7 @@ sealed partial class MainWindow
         var addrs = _demoAddrs ?? Discovery.LocalAddresses();
         _myAddr.Text = addrs.FirstOrDefault() ?? "";
         _qrLink.Content = _showQR ? "Hide the QR code" : "Pairing an iPhone? Show a QR code";
-        var link = _code.Length > 0 && addrs.Count > 0 ? new PairLink(_code, name, Port, [.. addrs]).Url : null;
+        var link = _code.Length > 0 && addrs.Count > 0 ? new PairLink(_code, name, Port, _demoAddrs == null ? Bonjour.Addresses(addrs, Bonjour.LocalHostName()) : [.. addrs]).Url : null;
         if (_showQR && link != null && link != _qrFor) { _qrImage.Source = QrBitmap(QrCode.Encode(link)); _qrFor = link; }
         _qrBox.Visibility = _qrCaption.Visibility = _showQR && link != null ? Visibility.Visible : Visibility.Collapsed;
         _searchBtn.IsEnabled = !_searching;

@@ -98,6 +98,10 @@ public sealed class Hub : IDisposable
     readonly HashSet<string> _up = [];
     Listener? _listener;
     DiscoveryResponder? _responder;
+    // Bonjour (beta.12): the app's advertiser (DNS-SD on Windows), re-made when the partners that dial us change.
+    Func<int, Dictionary<string, string>, IDisposable?>? _advertise;
+    IDisposable? _advert;
+    string? _advertHost;
     Timer? _timer;
     bool _stopped;
     int? _boundPort;
@@ -130,6 +134,7 @@ public sealed class Hub : IDisposable
             _timer?.Dispose(); _timer = null;
             _listener?.Stop(); _listener = null;
             _responder?.Dispose(); _responder = null;
+            _advert?.Dispose(); _advert = null; _advertise = null;
             foreach (var l in _pending.Keys.ToList()) l.Close("stopped");
             _pending.Clear();
             return _sessions.Values.ToList();
@@ -154,7 +159,7 @@ public sealed class Hub : IDisposable
         var kept = old?.StopKeepingPartials();   // half-received files stay resumable across the swap
         _q.Post(() =>
         {
-            if (!_stopped) { MakeSession(p.Id, pairing, kept); RequeueOwed(p.Id); EnsureListener(); }
+            if (!_stopped) { MakeSession(p.Id, pairing, kept); RequeueOwed(p.Id); EnsureListener(); RefreshAdvert(); }
             else if (kept != null) foreach (var k in kept.Values) try { File.Delete(k.Part); } catch (Exception) { }
         });
     }
@@ -185,7 +190,7 @@ public sealed class Hub : IDisposable
             _sessions.Remove(id, out var o); return o;
         });
         old?.Stop();
-        _q.Post(() => _handler(new HubEvent.Disconnected(id, "forgotten")));
+        _q.Post(() => { RefreshAdvert(); _handler(new HubEvent.Disconnected(id, "forgotten")); });
     }
 
     /// <summary>Change a partner's id to its real device id, keeping its link.</summary>
@@ -497,6 +502,23 @@ public sealed class Hub : IDisposable
         catch (Exception e) { _handler(new HubEvent.Error($"discovery: {e.Message}")); }
     });
 
+    /// <summary>Advertise this computer with Bonjour (beta.12) so an iPhone finds it again on a new network. advertise
+    /// registers (port, TXT) and returns something to dispose; it is called again when the partners that dial us change.</summary>
+    public void StartBonjour(string? host, Func<int, Dictionary<string, string>, IDisposable?> advertise) => _q.Post(() =>
+    {
+        if (_stopped) return;
+        _advertHost = host; _advertise = advertise;
+        RefreshAdvert();
+    });
+
+    void RefreshAdvert()
+    {
+        if (_advertise == null || _advertHost == null || _boundPort is not { } port) return;
+        _advert?.Dispose(); _advert = null;
+        try { _advert = _advertise(port, Bonjour.Txt(Config.DeviceId, ListeningPairIds(), _advertHost)); }
+        catch (Exception e) { _handler(new HubEvent.Error($"bonjour: {e.Message}")); }
+    }
+
     string[] ListeningPairIds() => [.. _order.Select(id => _partners[id]).Where(p => !p.Connects).Select(p => PairCode.PairId(p.Secret))];
 
     /// <summary>Partners this computer dials that aren't connected: look for them (by pair id or device id), and redial a
@@ -541,6 +563,7 @@ public sealed class Hub : IDisposable
             _listener = new Listener(Config.BindHost, Config.Port, (ws, peer) => _q.Post(() => Accept(ws, peer)));
             _boundPort = _listener.Port;
             _handler(new HubEvent.Listening(_listener.Port));
+            RefreshAdvert();
         }
         catch (Exception e) { _handler(new HubEvent.Error($"listen failed: {e.Message}")); }
     }

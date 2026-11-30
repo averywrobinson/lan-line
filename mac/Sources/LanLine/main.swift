@@ -83,6 +83,10 @@ if options.flag("--check-updates") {
     done.wait()
     exit(0)
 }
+// --write-sounds DIR: the arrival sounds as WAV files (build-app.sh puts them in Contents/Resources), then exit.
+if let dir = options.value("--write-sounds") {
+    do { try Sounds.write(to: URL(fileURLWithPath: dir)); exit(0) } catch { FileHandle.standardError.write(Data("\(error)\n".utf8)); exit(1) }
+}
 if options.flag("--hub"), options.flag("--headless") || options.flag("--selftest") {
     HubHeadless.run(options)   // never returns
 }

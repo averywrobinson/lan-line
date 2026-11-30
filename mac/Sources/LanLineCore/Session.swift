@@ -629,6 +629,20 @@ public final class Session: @unchecked Sendable {
 
     static func isDeviceID(_ s: String) -> Bool { (8...64).contains(s.count) && s.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") } }
 
+    /// A Bonjour host name ("Toms-MacBook-Pro.local", beta.12): the same on every network, resolved when dialled.
+    /// Letters, digits and hyphens per label, ending in ".local"; no other names are accepted from a partner.
+    public static func isLocalHostName(_ s: String) -> Bool {
+        guard s.count <= 253, s.lowercased().hasSuffix(".local") else { return false }
+        let labels = s.split(separator: ".", omittingEmptySubsequences: false)
+        guard labels.count >= 2 else { return false }
+        return labels.allSatisfy { l in
+            (1...63).contains(l.count) && l.first != "-" && l.last != "-" && l.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }
+        }
+    }
+
+    /// What a partner may give as an address to dial: IPv4, or (beta.12) a `.local` host name.
+    public static func isDialableHost(_ s: String) -> Bool { isIPv4(s) || isLocalHostName(s) }
+
     static func isIPv4(_ s: String) -> Bool {
         let parts = s.split(separator: ".", omittingEmptySubsequences: false)
         return parts.count == 4 && parts.allSatisfy { p in p.count <= 3 && Int(p).map { (0...255).contains($0) } ?? false }
@@ -744,7 +758,7 @@ public final class Session: @unchecked Sendable {
             if r != token { token = r; emit(.rekeyed(token: r)) }
         case "addrs":
             guard case .dialer = role else { return }
-            let addrs = (f.addrs ?? []).filter(Self.isIPv4).prefix(8)
+            let addrs = (f.addrs ?? []).filter(Self.isDialableHost).prefix(8)   // beta.12: a .local name too
             if !addrs.isEmpty { emit(.peerAddresses(Array(addrs))) }
         case "version":   // the peer's version and the newest it knows of; strict parse, allowlisted links only
             if let v = f.version.flatMap(LanLineVersion.init) { consider(.init(version: v, url: Updates.releasePage(v))) }

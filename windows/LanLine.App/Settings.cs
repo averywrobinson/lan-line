@@ -25,7 +25,7 @@ sealed partial class MainWindow
     // panel parts
     readonly TextBlock _setFirstRun = new() { FontSize = 12, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 0) };
     readonly WrapPanel _retPills = new(), _limPills = new(), _overPills = new(), _remindPills = new(), _updatePills = new(), _keepPills = new(),
-        _notifyPills = new(), _popPills = new(), _signInPills = new(), _soundPills = new(), _historyPills = new(), _clipPills = new(), _clipPicPills = new(), _previewPills = new(), _edgePills = new();
+        _notifyPills = new(), _popPills = new(), _signInPills = new(), _soundPills = new(), _arrivalPills = new(), _historyPills = new(), _clipPills = new(), _clipPicPills = new(), _previewPills = new(), _edgePills = new();
     // Global shortcuts (beta.10): recorders, what they hold until Save, and why one can't be used
     Shortcut? _showKey, _sendKey;
     readonly Button _showRec = new(), _sendRec = new(), _showOff = new(), _sendOff = new();
@@ -117,6 +117,11 @@ sealed partial class MainWindow
 
     async Task CheckForUpdates(bool manual)
     {
+        if (StorePackage.IsPackaged)   // Store copies are updated by the Store, which allows no other updater (beta.12)
+        {
+            if (manual) Note("The Microsoft Store keeps this copy of Lan-Line up to date.", 6);
+            return;
+        }
         if (!manual && !Updates.DueForAutoCheck(_storage, DateTime.UtcNow)) return;
         if (LanLineVersion.Parse(MyVersion) == null) { if (manual) Note("This build has no version number to compare.", 6); return; }
         _storage.LastUpdateCheck = DateTime.UtcNow;
@@ -325,8 +330,22 @@ sealed partial class MainWindow
         col.Children.Add(Label("Play sounds"));
         _soundPills.Children.Add(Pill("sounds", "On", true));
         _soundPills.Children.Add(Pill("sounds", "Off", false));
-        _soundPills.ToolTip = "A soft chime when something arrives while you're in Lan-Line, and a quiet tick when you send";
+        _soundPills.ToolTip = "A sound when something arrives, and a quiet tick when you send";
         col.Children.Add(_soundPills);
+        // beta.12: the sound for new items; the toast plays the same one. Choosing one plays it.
+        col.Children.Add(Label("Sound for new items"));
+        foreach (var snd in ArrivalSound.All)
+        {
+            var pill = Pill("arrival", snd.Title, snd.Id);
+            pill.Click += (_, _) => PreviewSound(snd);
+            _arrivalPills.Children.Add(pill);
+        }
+        col.Children.Add(_arrivalPills);
+        var playIt = new Button { Content = "▶  Play it", HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 4, 0, 0) };
+        playIt.SetResourceReference(StyleProperty, "LinkButton");
+        playIt.Click += (_, _) => PreviewSound(ArrivalSound.From(Selected(_arrivalPills) as string));
+        Automation(playIt, "Play the sound for new items");
+        col.Children.Add(playIt);
         var notifyNote = new TextBlock { Text = "Notifications appear only while you're using another window, with Copy for texts and Open or Show in folder for files. Do not disturb and Focus follow Windows Settings.", FontSize = 12, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 6, 0, 0) };
         notifyNote.SetResourceReference(TextBlock.ForegroundProperty, "Text2");
         col.Children.Add(notifyNote);
@@ -369,9 +388,20 @@ sealed partial class MainWindow
         col = Group("Running", out _);
         // Open at sign-in (beta.10): the Run value, read from the registry each time the panel opens
         col.Children.Add(Label("Open Lan-Line when I sign in"));
-        _signInPills.Children.Add(Pill("signin", "On", true));
-        _signInPills.Children.Add(Pill("signin", "Off", false));
-        col.Children.Add(_signInPills);
+        if (StorePackage.IsPackaged)
+        {
+            // The Store copy opens at sign-in through its startup task, which Windows switches on and off (beta.12)
+            var startup = new Button { Content = "Choose in Windows Settings › Startup apps", FontSize = 12, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 2, 0, 0) };
+            startup.SetResourceReference(StyleProperty, "LinkButton");
+            startup.Click += (_, _) => { try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("ms-settings:startupapps") { UseShellExecute = true }); } catch (Exception) { } };
+            col.Children.Add(startup);
+        }
+        else
+        {
+            _signInPills.Children.Add(Pill("signin", "On", true));
+            _signInPills.Children.Add(Pill("signin", "Off", false));
+            col.Children.Add(_signInPills);
+        }
         var signNote = new TextBlock { Text = "At sign-in it waits in the tray, still receiving, and opens when something arrives.", FontSize = 12, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 6, 0, 0) };
         signNote.SetResourceReference(TextBlock.ForegroundProperty, "Text2");
         col.Children.Add(signNote);
@@ -395,13 +425,22 @@ sealed partial class MainWindow
         col.Children.Add(edgeNote);
 
         col = Group("Updates and history", out _);
-        col.Children.Add(Label("Check for updates automatically"));
-        _updatePills.Children.Add(Pill("updates", "Off", false));
-        _updatePills.Children.Add(Pill("updates", "Once a day", true));
-        col.Children.Add(_updatePills);
-        var upNote = new TextBlock { Text = "Off unless you turn it on. Lan-Line then reads one small file from averywrobinson.com once a day. It sends no ID and nothing about your files.", FontSize = 12, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 6, 0, 0) };
-        upNote.SetResourceReference(TextBlock.ForegroundProperty, "Text2");
-        col.Children.Add(upNote);
+        if (StorePackage.IsPackaged)
+        {
+            var storeNote = new TextBlock { Text = "The Microsoft Store keeps Lan-Line up to date.", FontSize = 12, TextWrapping = TextWrapping.Wrap };
+            storeNote.SetResourceReference(TextBlock.ForegroundProperty, "Text2");
+            col.Children.Add(storeNote);
+        }
+        else
+        {
+            col.Children.Add(Label("Check for updates automatically"));
+            _updatePills.Children.Add(Pill("updates", "Off", false));
+            _updatePills.Children.Add(Pill("updates", "Once a day", true));
+            col.Children.Add(_updatePills);
+            var upNote = new TextBlock { Text = "Off unless you turn it on. Lan-Line then reads one small file from averywrobinson.com once a day. It sends no ID and nothing about your files.", FontSize = 12, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 6, 0, 0) };
+            upNote.SetResourceReference(TextBlock.ForegroundProperty, "Text2");
+            col.Children.Add(upNote);
+        }
 
         // History (beta.10): kept on this PC only, searchable with Ctrl+F
         col.Children.Add(Label("Keep history on this PC"));
@@ -604,6 +643,7 @@ sealed partial class MainWindow
         Select(_notifyPills, t => t is bool n && n == s.NotifyOnArrivalValue);
         Select(_popPills, t => t is bool p && p == s.PopUpOnArrivalValue);
         Select(_soundPills, t => t is bool so && so == s.SoundsValue);
+        Select(_arrivalPills, t => (string?)t == s.ArrivalSoundValue.Id);
         Select(_historyPills, t => t is bool hi && hi == s.KeepHistoryValue);
         Select(_clipPills, t => t is bool cl && cl == s.ShareClipboardValue);
         _folderDraft = s.DownloadFolderValue;
@@ -679,6 +719,7 @@ sealed partial class MainWindow
         if (Selected(_notifyPills) is bool nt) s.NotifyOnArrival = nt ? null : false;
         if (Selected(_popPills) is bool pu) s.PopUpOnArrival = pu ? null : false;
         if (Selected(_soundPills) is bool snd) s.Sounds = snd ? null : false;
+        if (Selected(_arrivalPills) is string arr) s.ArrivalSound = arr == ArrivalSound.Standard.Id ? null : arr;
         if (Selected(_historyPills) is bool hk) s.KeepHistory = hk ? null : false;
         if (Selected(_clipPills) is bool cs) s.ShareClipboard = cs ? true : null;
         if (_folderDraft != null && !IsWritable(_folderDraft)) return Fail("Lan-Line can't save files in that folder. Choose another one.");

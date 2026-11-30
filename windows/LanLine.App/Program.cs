@@ -21,6 +21,16 @@ static class Program
             if (!Console.IsOutputRedirected) AttachConsole(-1);   // WinExe: borrow the parent console when there is one
             return Headless.Run(args);
         }
+        // --bonjour-check SECONDS (beta.12): advertise a test "_lanline._tcp" entry for that long, then exit (a browse
+        // from another machine shows whether Windows' DNS-SD works here). No window, no pairing, nothing secret.
+        if (Arg(args, "--bonjour-check") is { } bc && int.TryParse(bc, out var secs))
+        {
+            var host = Bonjour.LocalHostName() ?? "unknown.local";
+            using var a = DnsSd.Register("Lan-Line check", host, 47830, Bonjour.Txt("device-bonjourcheck", ["0123456789abcdef"], host), Discovery.LocalAddresses().FirstOrDefault());
+            if (a == null) return 2;
+            Thread.Sleep(TimeSpan.FromSeconds(Math.Clamp(secs, 1, 120)));
+            return 0;
+        }
         var snapshot = Arg(args, "--snapshot");
         Theme.Forced = Arg(args, "--theme") switch { "dark" => true, "light" => false, _ => null };
         Theme.ForcedHighContrast = Arg(args, "--theme") == "hc";   // a stand-in contrast theme, for checks

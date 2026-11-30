@@ -241,6 +241,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 self.model.showingSettings = false; self.restoreAfterSettings()
             })
         model.settingsActions.setOpenAtLogin = { [weak self] on in self?.setOpenAtLogin(on) }
+        model.settingsActions.previewSound = { [weak self] s in self?.sounds.preview(s) }
         runCleanup(manual: false)
         if let a = savedLatest() { model.showUpdate(version: a.version.description, url: a.url) }
         checkForUpdates(manual: false)
@@ -512,7 +513,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         hc.port = port
         hc.appVersion = options.value("--app-version") ?? AppInfo.version
         hc.latestKnown = savedLatest()
-        hc.advertise = Discovery.localAddresses()
+        hc.advertise = Bonjour.addresses(Discovery.localAddresses(), host: Bonjour.localHostName())   // beta.12: + the .local name
         let outbox = options.configURL.deletingLastPathComponent().appendingPathComponent("outbox.json")   // beta.11
         hc.outboxURL = outbox
         Pasted.dir = options.configURL.deletingLastPathComponent().appendingPathComponent("Pasted", isDirectory: true)
@@ -526,6 +527,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         model.status = device.peers.isEmpty ? "Not paired yet" : "Starting…"
         h.start()
         h.startResponder()
+        h.startBonjour(host: Bonjour.localHostName())   // beta.12: an iPhone finds this Mac again on a new network
         // Partners we dial that moved (DHCP) are found again by pair id or device id.
         let t = Timer(timeInterval: 20, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.model.hub?.findMoved() } }
         RunLoop.main.add(t, forMode: .common)
@@ -552,7 +554,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if case .received(_, let item) = e { afterReceive(item) }
         if case .received = e {
             model.unread.arrived(inUse: inUse)
-            sounds.arrived(soundsOn: model.storage.soundsValue, notificationShown: shouldNotify && model.notificationsAllowed)
+            sounds.arrived(model.storage.arrivalSoundValue, soundsOn: model.storage.soundsValue, notificationShown: shouldNotify && model.notificationsAllowed)
         }
         switch e {   // notify before the window pops up: "in use" means the user had Lan-Line in front
         case .received(let p, let item) where shouldNotify: notifier.arrived(from: model.name(p), item)
@@ -941,6 +943,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func windowDidBecomeKey(_ notification: Notification) { model.unread.seen() }
 
     private func setUpNotifier() {
+        notifier.soundFile = { [weak self] in
+            guard let s = self?.model.storage else { return ArrivalSound.standard.fileName }
+            return s.arrivalSoundValue.bannerFile(soundsOn: s.soundsValue)
+        }
         notifier.handlers = .init(
             show: { [weak self] id in
                 self?.showPanel(activate: true)

@@ -52,6 +52,9 @@ public sealed class StorageSettings
     /// <summary>The arrival chime and the send tick (beta.10); null = on. Same key as the Mac.</summary>
     [JsonPropertyName("sounds")] public bool? Sounds { get; set; }
     [JsonIgnore] public bool SoundsValue => Sounds ?? true;
+    /// <summary>The sound for new items (beta.12), an ArrivalSound id; null = never set = Chime. Per computer.</summary>
+    [JsonPropertyName("arrivalSound")] public string? ArrivalSound { get; set; }
+    [JsonIgnore] public ArrivalSound ArrivalSoundValue => LanLine.Core.ArrivalSound.From(ArrivalSound);
     /// <summary>Keep a history of finished items on this computer (history.jsonl) (beta.10); null = on.</summary>
     [JsonPropertyName("keepHistory")] public bool? KeepHistory { get; set; }
     [JsonIgnore] public bool KeepHistoryValue => KeepHistory ?? true;

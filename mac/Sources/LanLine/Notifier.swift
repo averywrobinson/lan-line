@@ -18,6 +18,9 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
     }
 
     var handlers = Handlers()
+    /// The file the banner plays (beta.12): the sound picked in Settings, or nil for a silent banner (None, or Play
+    /// sounds off). The files are in the app's Resources (`Sounds.write`); a build without them plays the system sound.
+    var soundFile: () -> String? = { ArrivalSound.standard.fileName }
     private var pending: [(from: String, item: Item)] = []
     private var flush: DispatchWorkItem?
     private var burstStarted: Date?
@@ -106,7 +109,7 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         let content = UNMutableNotificationContent()
         content.title = n.title
         content.body = n.body
-        content.sound = .default
+        content.sound = Self.sound(soundFile())
         content.threadIdentifier = "arrivals"
         if n.actions.contains(.copy) { content.categoryIdentifier = "text" }
         else if n.actions.contains(.open) { content.categoryIdentifier = "file" }
@@ -126,6 +129,13 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
     }
 
     /// The system moves an attachment into its own store, so hand it a copy (pictures up to 10 MB).
+    private static func sound(_ file: String?) -> UNNotificationSound? {
+        guard let file else { return nil }
+        let u = URL(fileURLWithPath: file)
+        guard Bundle.main.url(forResource: u.deletingPathExtension().lastPathComponent, withExtension: u.pathExtension) != nil else { return .default }
+        return UNNotificationSound(named: UNNotificationSoundName(file))
+    }
+
     private static func thumbnail(_ path: String) -> UNNotificationAttachment? {
         let src = URL(fileURLWithPath: path)
         guard let size = (try? src.resourceValues(forKeys: [.fileSizeKey]))?.fileSize, size <= 10_000_000 else { return nil }

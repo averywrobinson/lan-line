@@ -126,12 +126,14 @@ sealed partial class MainWindow
 
     static bool OpensAtSignIn()
     {
+        if (StorePackage.IsPackaged) return false;   // a startup task in the package, set in Windows Settings (beta.12)
         try { using var k = Registry.CurrentUser.OpenSubKey(SignIn.RunKey); return SignIn.IsOn(k?.GetValue(SignIn.ValueName) as string, ExePath); }
         catch (Exception) { return false; }
     }
 
     void SetOpenAtSignIn(bool on)
     {
+        if (StorePackage.IsPackaged) return;
         try
         {
             using var k = Registry.CurrentUser.CreateSubKey(SignIn.RunKey);

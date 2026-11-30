@@ -37,7 +37,7 @@ If a Mac and a Windows PC share your desk, moving a screenshot or a config snipp
 - **Several computers.** Pair up to 8 Macs and PCs. Send goes to everyone, or pick one next to Send; each item says who it came from or went to, with "✓ 2/3" until all have it.
 
 **Receiving**
-- **Tells you when it lands.** The window comes forward, a notification offers Copy or Open, the icon carries a count until you've looked, and a soft chime plays (all optional).
+- **Tells you when it lands.** The window comes forward, a notification offers Copy or Open, the icon carries a count until you've looked, and a sound plays: Chime, Bell, Drop, Ping, Pop, Glow or None, picked in Settings (all optional).
 - **One-click copy.** Every message and file has a copy button and a ✓ once the other computer has it. One-time codes get their own Copy button, links become cards, colours show a swatch and code keeps its formatting.
 - **Look before you open.** Real thumbnails; press Space on a file to preview it.
 - **Lands where you want.** Downloads, the Desktop or any folder, optionally a folder per computer, and optionally shown or opened on arrival.
@@ -72,8 +72,8 @@ Real windows from this build (sample conversation):
 
 | | Download | Requires |
 |---|---|---|
-| **macOS** | `Lan-Line-0.9.0-beta.11-mac.dmg` from [Releases](https://github.com/averywrobinson/lan-line/releases) — open it and drag Lan-Line to Applications | macOS 13+ (Apple Silicon or Intel) |
-| **Windows** | `Lan-Line-0.9.0-beta.11-windows-setup.exe` from [Releases](https://github.com/averywrobinson/lan-line/releases) — one-click, per-user, no admin; .NET is included | Windows 10 (1809+) or 11, 64-bit |
+| **macOS** | `Lan-Line-0.9.0-beta.12-mac.dmg` from [Releases](https://github.com/averywrobinson/lan-line/releases) — open it and drag Lan-Line to Applications | macOS 13+ (Apple Silicon or Intel) |
+| **Windows** | `Lan-Line-0.9.0-beta.12-windows-setup.exe` from [Releases](https://github.com/averywrobinson/lan-line/releases) — one-click, per-user, no admin; .NET is included | Windows 10 (1809+) or 11, 64-bit |
 
 Homebrew (Apple Silicon; Intel Macs use the DMG):
 
@@ -100,6 +100,12 @@ Pairing again later: *Lan-Line → Pair with Another Computer…* on the Mac, or
 Closed the window? On a Mac, Lan-Line is in the menu bar (two linked squares); on Windows, in the notification area by the clock (under ^ if Windows tucked it away: drag it onto the taskbar to keep it in view). Click it to show the window; Quit / Exit is in its menu.
 
 Sending from Finder or Explorer: right-click → **Share → Lan-Line** (Mac) or **Send to → Lan-Line** (Windows). On a Mac where Lan-Line isn't in the Share menu, turn it on once in *System Settings → General → Login Items & Extensions → Sharing* (macOS 13–14: *Privacy & Security → Extensions → Sharing*).
+
+**Connection trouble on a new network?** Since beta.12 Lan-Line finds its computers again by itself after a move, the iPhone too (Bonjour, and each computer's `.local` name). If it still can't connect:
+- Put both on the same Wi-Fi. Guest networks usually stop devices from seeing each other.
+- Allow Local Network: on the iPhone, *Settings → Lan-Line → Local Network*; on a Mac, *System Settings → Privacy & Security → Local Network*. On Windows, set the network to *Private*.
+- Turn a VPN off on both, or run the same one (such as Tailscale) on both. A phone's hotspot works too.
+- Still stuck? Pair again. Before beta.12 that was the only way after a move.
 
 ## Keyboard
 
@@ -131,6 +137,8 @@ The two computers also tell each other, over the encrypted link, about a newer v
 **Clipboard sharing** is off until you turn it on, goes only to your paired computers over the same encrypted link, and skips anything marked private (as password managers do).
 
 All traffic between the computers is encrypted. The pairing code only proves that the two computers belong together and is never sent; right after pairing they switch to a random 32-byte secret, which travels encrypted. Every connection derives its own AES-256-GCM keys from a fresh P-256 key exchange, so someone on your network can neither read nor change what you send, and a secret stolen later can't decrypt old traffic. The secret is stored only in your user's app-data folder.
+
+**On your network,** each computer announces itself (Bonjour, `_lanline._tcp`, since beta.12) so a phone or computer that moved can find it again. The announcement holds its device id, its `.local` name and a short hash for each pairing, never a secret; a fake one can only send a partner to the wrong place, where the handshake fails.
 
 Limits: someone on your network can still see how much is sent and when, and encryption can't protect a computer that is already compromised. Full design and threat model: [ENCRYPTION.md](ENCRYPTION.md).
 

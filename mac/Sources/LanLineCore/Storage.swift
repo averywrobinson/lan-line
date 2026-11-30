@@ -35,6 +35,8 @@ public struct StorageSettings: Codable, Sendable, Equatable {
     /// Send the clipboard: nil or "" = off.
     /// The arrival chime and the send tick (beta.10). nil = on.
     public var sounds: Bool?
+    /// The sound for new items (beta.12), an `ArrivalSound` id; nil = never set = Chime. Per computer.
+    public var arrivalSound: String?
     /// Keep a history of finished items on this computer (`history.jsonl`) (beta.10). nil = on.
     public var keepHistory: Bool?
     /// Clipboard sharing (beta.10): off unless turned on (nil = off); pictures too while it is on (nil = on).
@@ -61,6 +63,7 @@ public struct StorageSettings: Codable, Sendable, Equatable {
     public var notifyOnArrivalValue: Bool { notifyOnArrival ?? true }
     public var popUpOnArrivalValue: Bool { popUpOnArrival ?? true }
     public var soundsValue: Bool { sounds ?? true }
+    public var arrivalSoundValue: ArrivalSound { ArrivalSound.from(arrivalSound) }
     public var keepHistoryValue: Bool { keepHistory ?? true }
     public var shareClipboardValue: Bool { shareClipboard ?? false }
     public var shareClipboardPicturesValue: Bool { shareClipboardPictures ?? true }

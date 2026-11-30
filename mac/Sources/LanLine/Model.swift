@@ -631,6 +631,8 @@ struct SettingsActions {
     var cancel: () -> Void = {}
     var setOpenAtLogin: (Bool) -> Void = { _ in }
     var clearHistory: () -> Void = {}
+    /// Settings' ▶ next to "Sound for new items" (beta.12).
+    var previewSound: (ArrivalSound) -> Void = { _ in }
     /// System Settings → Notifications → Lan-Line.
     var openNotificationSettings: () -> Void = {
         NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=com.avery.lan-line")!)

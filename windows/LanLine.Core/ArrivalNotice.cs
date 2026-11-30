@@ -150,6 +150,9 @@ public static class ToastXml
             if (size > 0 && size <= MaxImageBytes) sb.Append($"<image src=\"{E(new Uri(img).AbsoluteUri)}\"/>");
         }
         sb.Append("</binding></visual>");
+        // beta.12: the toast is silent and Lan-Line plays the sound picked in Settings itself (toasts from an
+        // unpackaged app can only play Windows' own sounds).
+        sb.Append("<audio silent=\"true\"/>");
         if (n.Actions.Length > 0)
         {
             sb.Append("<actions>");

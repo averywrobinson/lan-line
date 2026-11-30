@@ -207,7 +207,7 @@ public sealed record PairLink(string Code, string Name, int Port, string[] Hosts
         }
         if (q.GetValueOrDefault("v") != "1" || PairCode.Normalize(q.GetValueOrDefault("c") ?? "") is not { } code) return null;
         if (!int.TryParse(q.GetValueOrDefault("p"), out var port) || port is <= 0 or > 65535) return null;
-        var hosts = (q.GetValueOrDefault("h") ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries).Where(Session.IsIPv4).Take(8).ToArray();
+        var hosts = (q.GetValueOrDefault("h") ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries).Where(Session.IsDialableHost).Take(8).ToArray();
         if (hosts.Length == 0) return null;
         var name = new string((q.GetValueOrDefault("n") ?? "").Where(c => !char.IsControl(c)).ToArray());
         if (name.Length > 40) name = name[..40];

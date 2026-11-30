@@ -128,7 +128,7 @@ sealed partial class MainWindow
         Add("Show Lan-Line", ShowFromTray);
         Add("Pair with another computer…", () => { ShowFromTray(); if (_hub != null) BeginPairing(show: false); });
         Add("Settings…", () => { ShowFromTray(); ShowSettings(); });
-        Add("Check for updates…", () => _ = CheckForUpdates(manual: true));
+        if (!StorePackage.IsPackaged) Add("Check for updates…", () => _ = CheckForUpdates(manual: true));
         if (_storage.ShareClipboardValue)
         {
             var pause = new MenuItem { Header = "Pause clipboard sharing", IsCheckable = true, IsChecked = _clipPaused };

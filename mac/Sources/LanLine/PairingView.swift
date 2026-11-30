@@ -63,7 +63,7 @@ private struct ShowCode: View {
     var body: some View {
         let p = Palette.of(scheme)
         VStack(spacing: 10) {
-            if model.pairShowQR, let qr = PairQR.image(PairLink(code: model.pairCode, name: model.myName, port: model.pairPort, hosts: model.myAddresses)) {
+            if model.pairShowQR, let qr = PairQR.image(PairLink(code: model.pairCode, name: model.myName, port: model.pairPort, hosts: Bonjour.addresses(model.myAddresses, host: Bonjour.localHostName()))) {
                 Image(nsImage: qr).interpolation(.none).resizable().frame(width: 150, height: 150)
                     .padding(8).background(RoundedRectangle(cornerRadius: 10).fill(.white))
                     .accessibilityLabel("Pairing QR code for the Lan-Line iPhone app")

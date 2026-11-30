@@ -15,7 +15,8 @@ namespace LanLine.App;
 /// </summary>
 static unsafe class WinToast
 {
-    public const string Aumid = "LanLine.Desktop";
+    /// <summary>Unpackaged: our own registered id. In the Store package: the package's (beta.12).</summary>
+    public static string Aumid => StorePackage.IsPackaged ? StorePackage.Aumid : "LanLine.Desktop";
 
     [DllImport("combase.dll")] static extern int WindowsCreateString([MarshalAs(UnmanagedType.LPWStr)] string s, int len, out IntPtr h);
     [DllImport("combase.dll")] static extern int WindowsDeleteString(IntPtr h);
@@ -98,6 +99,7 @@ static unsafe class WinToast
     /// them on uninstall.</summary>
     public static void Register(string exe)
     {
+        if (StorePackage.IsPackaged) return;   // the package manifest declares the link handler; its identity names the toasts
         try
         {
             var icon = IconPng();
@@ -177,7 +179,7 @@ sealed partial class MainWindow
     {
         if (!ToastBroken)
         {
-            try { WinToast.Show(ToastXml.Build(n)); _toastRefusals = 0; DebugLog($"toast shown: {n.Title} / {n.Body} (enabled: {WinToast.Enabled()?.ToString() ?? "unknown"})"); return; }
+            try { WinToast.Show(ToastXml.Build(n)); _toastRefusals = 0; if (WinToast.Enabled() != false) ToastSound(); DebugLog($"toast shown: {n.Title} / {n.Body} (enabled: {WinToast.Enabled()?.ToString() ?? "unknown"})"); return; }
             catch (Exception e) { _toastRefusals++; DebugLog($"toast refused ({_toastRefusals}), using the tray balloon for this one: {e.Message}"); }
         }
         if (_tray == null) return;

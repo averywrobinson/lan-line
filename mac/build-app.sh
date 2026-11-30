@@ -17,6 +17,9 @@ cp "$BIN" "$APP/Contents/MacOS/Lan-Line"
 strip -S -x "$APP/Contents/MacOS/Lan-Line"
 if LC_ALL=C grep -a -q "$HOME" "$APP/Contents/MacOS/Lan-Line"; then echo "binary still contains $HOME"; exit 1; fi
 cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
+# The arrival sounds you can pick in Settings (beta.12), so a notification banner plays the same one.
+"$APP/Contents/MacOS/Lan-Line" --write-sounds "$APP/Contents/Resources"
+ls "$APP/Contents/Resources"/lanline-*.wav >/dev/null
 FULL="$(cat ../VERSION)"                       # e.g. 0.9.0-beta.1
 VERSION="${FULL%%-*}"                          # 0.9.0
 BUILD="$(git rev-list --count HEAD 2>/dev/null || echo 0)"

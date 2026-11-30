@@ -525,7 +525,7 @@ sealed partial class MainWindow : Window
     /// the installer silently; the installer reopens Lan-Line. Release notes opens the release page.</summary>
     void ShowUpdate(string version, string url)
     {
-        if (!Updates.IsAllowedUrl(url)) return;
+        if (StorePackage.IsPackaged || !Updates.IsAllowedUrl(url)) return;   // the Store updates its own copy (beta.12)
         if (_updateRow != null) _feed.Children.Remove(_updateRow);
         var text = new TextBlock { Text = $"Lan-Line {version} is available", FontSize = 11, VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap, MaxWidth = 300 };
         text.SetResourceReference(TextBlock.ForegroundProperty, "Text2");

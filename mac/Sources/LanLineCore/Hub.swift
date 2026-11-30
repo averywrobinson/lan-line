@@ -100,6 +100,10 @@ public final class Hub: @unchecked Sendable {
     private var stopped = false
     private var _boundPort: UInt16?
     private var responder: DiscoveryResponder?
+    #if canImport(dnssd)
+    private var advert: BonjourAdvert?
+    #endif
+    private var advertHost: String?
 
     public init(config: HubConfig, partners: [Partner], handler: @escaping @Sendable (HubEvent) -> Void) {
         self.config = config; self.handler = handler
@@ -132,6 +136,9 @@ public final class Hub: @unchecked Sendable {
             timer?.cancel(); timer = nil
             listener?.cancel(); listener = nil
             responder?.close(); responder = nil
+            #if canImport(dnssd)
+            advert?.close(); advert = nil
+            #endif
             for p in pending.values { p.link.close("stopped") }
             pending.removeAll()
             return Array(sessions.values)
@@ -152,7 +159,7 @@ public final class Hub: @unchecked Sendable {
         }
         let kept = old?.stopKeepingPartials() ?? [:]   // half-received files stay resumable across the swap
         queue.async {
-            if !self.stopped { self.makeSession(p.id, pairing: pairing, partials: kept); self.requeueOwed(p.id); self.ensureListener() }
+            if !self.stopped { self.makeSession(p.id, pairing: pairing, partials: kept); self.requeueOwed(p.id); self.ensureListener(); self.refreshAdvert() }
             else { for k in kept.values { try? FileManager.default.removeItem(at: k.part) } }
         }
     }
@@ -182,7 +189,7 @@ public final class Hub: @unchecked Sendable {
             return sessions.removeValue(forKey: id)
         }
         old?.stop()
-        queue.async { self.handler(.disconnected(partner: id, reason: "forgotten")) }
+        queue.async { self.refreshAdvert(); self.handler(.disconnected(partner: id, reason: "forgotten")) }
     }
 
     /// Change a partner's id to its real device id (learned from its hello), keeping its link.
@@ -565,6 +572,26 @@ public final class Hub: @unchecked Sendable {
         }
     }
 
+    /// Advertise this computer with Bonjour (beta.12), so an iPhone can find it again on a new network. `host`:
+    /// this computer's `.local` name, which goes in the TXT record. The advert follows the partners that dial us.
+    public func startBonjour(host: String?) {
+        queue.async {
+            guard !self.stopped else { return }
+            self.advertHost = host
+            self.refreshAdvert()
+        }
+    }
+
+    /// On the queue: (re)publish the advert's TXT record, or start it once there is a listener.
+    private func refreshAdvert() {
+        #if canImport(dnssd)
+        guard advertHost != nil, let port = _boundPort else { return }
+        let txt = Bonjour.txt(device: config.deviceID, pairIDs: listeningPairIDs(), host: advertHost)
+        if let a = advert { a.update(txt: txt) }
+        else { advert = BonjourAdvert(name: config.name, port: port, txt: txt, queue: queue) }
+        #endif
+    }
+
     private func listeningPairIDs() -> [String] {   // runs on the queue (the responder's read handler)
         order.compactMap { partners[$0] }.filter { !$0.connects }.map { PairCode.pairID(token: $0.secret) }
     }
@@ -576,24 +603,40 @@ public final class Hub: @unchecked Sendable {
             let lost = self.order.compactMap { self.partners[$0] }.filter { $0.connects && !self.up.contains($0.id) }
             guard !lost.isEmpty, !self.stopped else { return }
             Discovery.search(port: port ?? self.config.port, timeout: timeout, targets: targets, queue: self.queue) { found in
-                guard !self.stopped else { return }
-                for p in lost where !self.up.contains(p.id) {
-                    let pid = PairCode.pairID(token: p.secret)
-                    guard let hit = found.first(where: { $0.pairID == pid || ($0.device != nil && $0.device == p.id) }),
-                          !p.hosts.contains(hit.host) || p.hosts.first != hit.host else { continue }
-                    var q = p
-                    q.hosts = [hit.host] + p.hosts.filter { $0 != hit.host }
-                    self.partners[p.id] = q
-                    let old = self.sessions.removeValue(forKey: p.id)
-                    self.dropRoutes(p.id)
-                    self.handler(.peerAddresses(partner: p.id, q.hosts))
-                    DispatchQueue.global().async {
-                        let kept = old?.stopKeepingPartials() ?? [:]   // a file cut off by the address change stays resumable
-                        self.queue.async {
-                            if !self.stopped, self.partners[p.id] != nil, self.sessions[p.id] == nil { self.makeSession(p.id, pairing: false, partials: kept); self.requeueOwed(p.id) }
-                            else { for k in kept.values { try? FileManager.default.removeItem(at: k.part) } }
-                        }
-                    }
+                self.redial(lost: lost, found: found)
+            }
+        }
+    }
+
+    /// Computers found some other way (beta.12: the iPhone's Bonjour browser): a lost partner among them is
+    /// dialled at the address found, the same as `findMoved` does with UDP answers.
+    public func found(_ peers: [DiscoveredPeer]) {
+        queue.async {
+            let lost = self.order.compactMap { self.partners[$0] }.filter { $0.connects && !self.up.contains($0.id) }
+            guard !lost.isEmpty else { return }
+            self.redial(lost: lost, found: peers)
+        }
+    }
+
+    /// On the queue: match lost partners to what answered (by pair id or device id) and dial the new address first.
+    private func redial(lost: [Partner], found: [DiscoveredPeer]) {
+        guard !stopped else { return }
+        for l in lost where !up.contains(l.id) {
+            guard let p = partners[l.id] else { continue }   // forgotten since the search began
+            let pid = PairCode.pairID(token: p.secret)
+            guard let hit = found.first(where: { $0.pairID == pid || ($0.device != nil && $0.device == p.id) }),
+                  !p.hosts.contains(hit.host) || p.hosts.first != hit.host else { continue }
+            var q = p
+            q.hosts = [hit.host] + p.hosts.filter { $0 != hit.host }
+            partners[p.id] = q
+            let old = sessions.removeValue(forKey: p.id)
+            dropRoutes(p.id)
+            handler(.peerAddresses(partner: p.id, q.hosts))
+            DispatchQueue.global().async {
+                let kept = old?.stopKeepingPartials() ?? [:]   // a file cut off by the address change stays resumable
+                self.queue.async {
+                    if !self.stopped, self.partners[p.id] != nil, self.sessions[p.id] == nil { self.makeSession(p.id, pairing: false, partials: kept); self.requeueOwed(p.id) }
+                    else { for k in kept.values { try? FileManager.default.removeItem(at: k.part) } }
                 }
             }
         }
@@ -610,6 +653,7 @@ public final class Hub: @unchecked Sendable {
             listener = l
             _boundPort = l.port
             handler(.listening(l.port))
+            refreshAdvert()
         } catch {
             handler(.error("listen failed: \(error.localizedDescription)"))
         }

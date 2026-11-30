@@ -1,10 +1,11 @@
 import Foundation
 
-/// Lan-Line's two small sounds (beta.10), made in code so both apps sound the same and ship no audio files:
-/// `arrive`, two soft notes rising (A5 → E6), and `sent`, one short quiet tick. 16-bit mono PCM WAV, 44.1 kHz.
-/// The same recipe as `Chime` in LanLine.Core; the tests pin the length, the header and the loudness.
+/// Lan-Line's small sounds, made in code so both apps sound the same and ship no audio files. 16-bit mono PCM
+/// WAV, 44.1 kHz. `arrive` (two soft notes rising, A5 → E6) and `sent` (one short quiet tick) came in beta.10;
+/// the other arrival sounds you can pick in Settings came in beta.12 (`ArrivalSound`).
+/// The same recipe as `Chime` in LanLine.Core; the tests pin the length, the bytes and the loudness.
 public enum Chime {
-    public enum Kind: Sendable { case arrive, sent }
+    public enum Kind: Sendable, CaseIterable { case arrive, sent, bell, drop, ping, pop, glow }
     public static let sampleRate = 44_100
 
     /// Times in whole milliseconds, so both platforms get exactly the same number of samples.
@@ -14,6 +15,17 @@ public enum Chime {
         switch k {
         case .arrive: return [Note(hz: 880, startMs: 0, lengthMs: 160, level: 0.32), Note(hz: 1318.51, startMs: 85, lengthMs: 340, level: 0.30)]
         case .sent: return [Note(hz: 1567.98, startMs: 0, lengthMs: 70, level: 0.12)]
+        // beta.12: one bell note (C6) with a quiet fifth ringing over it
+        case .bell: return [Note(hz: 1046.50, startMs: 0, lengthMs: 620, level: 0.30), Note(hz: 1567.98, startMs: 0, lengthMs: 380, level: 0.10)]
+        // two notes falling (E6 → B5)
+        case .drop: return [Note(hz: 1318.51, startMs: 0, lengthMs: 150, level: 0.30), Note(hz: 987.77, startMs: 90, lengthMs: 330, level: 0.30)]
+        // one bright, short note (B6)
+        case .ping: return [Note(hz: 1975.53, startMs: 0, lengthMs: 240, level: 0.30)]
+        // two quick low notes (E5 → B5)
+        case .pop: return [Note(hz: 659.25, startMs: 0, lengthMs: 70, level: 0.34), Note(hz: 987.77, startMs: 60, lengthMs: 110, level: 0.30)]
+        // a soft C major arpeggio (C5, E5, G5)
+        case .glow: return [Note(hz: 523.25, startMs: 0, lengthMs: 300, level: 0.24), Note(hz: 659.25, startMs: 90, lengthMs: 300, level: 0.24),
+                            Note(hz: 783.99, startMs: 180, lengthMs: 400, level: 0.26)]
         }
     }
 
@@ -52,6 +64,48 @@ public enum Chime {
         for v in s { u16(UInt16(bitPattern: v)) }
         return d
     }
+}
+
+/// The sound for new items, picked in Settings (beta.12). Per computer; not synced between paired computers.
+/// The same ids, names and sounds as `ArrivalSound` in LanLine.Core.
+public enum ArrivalSound: String, Sendable, CaseIterable {
+    case chime, bell, drop, ping, pop, glow, none
+
+    /// The sound before the setting existed.
+    public static let standard = ArrivalSound.chime
+
+    /// A saved id back to a sound; anything unknown (a newer app's choice, a hand edit) is the standard one.
+    public static func from(_ id: String?) -> ArrivalSound { id.flatMap(ArrivalSound.init(rawValue:)) ?? .standard }
+
+    public var title: String {
+        switch self {
+        case .chime: return "Chime"
+        case .bell: return "Bell"
+        case .drop: return "Drop"
+        case .ping: return "Ping"
+        case .pop: return "Pop"
+        case .glow: return "Glow"
+        case .none: return "None"
+        }
+    }
+
+    public var kind: Chime.Kind? {
+        switch self {
+        case .chime: return .arrive
+        case .bell: return .bell
+        case .drop: return .drop
+        case .ping: return .ping
+        case .pop: return .pop
+        case .glow: return .glow
+        case .none: return nil
+        }
+    }
+
+    /// The file the Mac app ships for it in Contents/Resources, so a system notification can play the same sound.
+    public var fileName: String? { kind == nil ? nil : "lanline-\(rawValue).wav" }
+
+    /// What a notification banner plays: this sound's file, or nothing (sounds off, or None).
+    public func bannerFile(soundsOn: Bool) -> String? { soundsOn ? fileName : nil }
 }
 
 /// When the app plays a sound (beta.10). Pure: the apps ask, then play.

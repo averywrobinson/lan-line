@@ -2,18 +2,41 @@ import AppKit
 import SwiftUI
 import LanLineCore
 
-/// The two sounds (beta.10), made by `Chime` and played through NSSound (they follow the system output volume).
+/// The sounds (beta.10; the arrival sound is picked in Settings since beta.12), made by `Chime` and played through
+/// NSSound, so they follow the system output volume.
 @MainActor
 final class Sounds {
-    private lazy var arrive = NSSound(data: Chime.wav(.arrive))
-    private lazy var sent = NSSound(data: Chime.wav(.sent))
+    private var cache: [Chime.Kind: NSSound] = [:]
     private var gate = SoundGate()
 
-    func arrived(soundsOn: Bool, notificationShown: Bool) {
-        if gate.arrive(soundsOn: soundsOn, notificationShown: notificationShown, at: Date()) { play(arrive) }
+    private func sound(_ k: Chime.Kind) -> NSSound? {
+        if let s = cache[k] { return s }
+        let s = NSSound(data: Chime.wav(k))
+        cache[k] = s
+        return s
     }
 
-    func sentTick(soundsOn: Bool) { if soundsOn { play(sent) } }
+    func arrived(_ choice: ArrivalSound, soundsOn: Bool, notificationShown: Bool) {
+        guard let k = choice.kind else { return }   // None
+        if gate.arrive(soundsOn: soundsOn, notificationShown: notificationShown, at: Date()) { play(sound(k)) }
+    }
+
+    func sentTick(soundsOn: Bool) { if soundsOn { play(sound(.sent)) } }
+
+    /// Settings' ▶: plays the choice even with Play sounds off (the user asked to hear it).
+    func preview(_ choice: ArrivalSound) {
+        cache.values.forEach { if $0.isPlaying { $0.stop() } }
+        if let k = choice.kind { play(sound(k)) }
+    }
+
+    /// `--write-sounds DIR` (build-app.sh): the arrival sounds as files in the app's Resources, so a system
+    /// notification can play the chosen one (`UNNotificationSound(named:)` looks in the app bundle).
+    nonisolated static func write(to dir: URL) throws {
+        for s in ArrivalSound.allCases {
+            guard let k = s.kind, let name = s.fileName else { continue }
+            try Chime.wav(k).write(to: dir.appendingPathComponent(name))
+        }
+    }
 
     private func play(_ s: NSSound?) {
         guard let s else { return }

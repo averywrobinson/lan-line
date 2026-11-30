@@ -56,6 +56,7 @@ It's the same shape as TLS 1.3 PSK with (EC)DHE: a pre-shared key (the pairing s
 - **A beta.5 dialer refused by a v1 listener** (which closes on `v:2`) shows: "Can't connect: update Lan-Line on the other computer too."
 - **Configs, pairing codes and the stored secret format** are unchanged, so updating both keeps the pairing.
 - **Discovery** (`LANLINE?1`) is unchanged.
+- **Bonjour and `.local` names (beta.12)** change where a dialer looks, not how it is let in. A forged `_lanline._tcp` advert or a spoofed mDNS answer can only send the dialer to the wrong computer, and there the handshake fails like any wrong secret: the dialer's `hello` proves it knows the pairing secret without sending it, and nothing is sent before the listener proves the same. The TXT record carries only the device id, pair ids (a hash, as in the UDP answer) and the host name, never a secret.
 
 ## Tests (tests first, both platforms)
 - **Primitives:** fixed test vectors, identical in Swift and C#, for `K_mac`, T1/T2 MACs, key derivation from a fixed `Z`, and one sealed message. This proves the two implementations match byte for byte.

@@ -64,6 +64,7 @@ public struct PairLink: Equatable, Sendable {
     /// as VPNs like Tailscale use, or this device itself)? A pairing link that points anywhere else deserves a
     /// warning before the iPhone dials it.
     public static func isLocalNetworkAddress(_ host: String) -> Bool {
+        if Session.isLocalHostName(host) { return true }   // a Bonjour name only resolves on the local network
         let p = host.split(separator: ".", omittingEmptySubsequences: false).compactMap { UInt8($0) }
         guard p.count == 4, Session.isIPv4(host) else { return false }
         switch (p[0], p[1]) {
@@ -77,14 +78,15 @@ public struct PairLink: Equatable, Sendable {
     /// Every address in the link is on a local network.
     public var isLocal: Bool { hosts.allSatisfy(PairLink.isLocalNetworkAddress) }
 
-    /// Strict: our scheme and host, version 1, a valid code, a port, at least one IPv4 address (8 at most).
+    /// Strict: our scheme and host, version 1, a valid code, a port, at least one IPv4 address or (beta.12) `.local`
+    /// host name (8 at most). Older apps keep only the IPv4 ones.
     public static func parse(_ s: String) -> PairLink? {
         guard s.count <= 400, let c = URLComponents(string: s.trimmingCharacters(in: .whitespacesAndNewlines)),
               c.scheme?.lowercased() == "lanline", c.host?.lowercased() == "pair" else { return nil }
         var q: [String: String] = [:]
         for i in c.queryItems ?? [] { if let v = i.value { q[i.name] = v } }
         guard q["v"] == "1", let code = q["c"].flatMap(PairCode.normalize), let port = q["p"].flatMap(UInt16.init), port > 0 else { return nil }
-        let hosts = (q["h"] ?? "").split(separator: ",").map(String.init).filter(Session.isIPv4).prefix(8)
+        let hosts = (q["h"] ?? "").split(separator: ",").map(String.init).filter(Session.isDialableHost).prefix(8)
         guard !hosts.isEmpty else { return nil }
         let name = String((q["n"] ?? "").filter { ch in ch.unicodeScalars.allSatisfy { !CharacterSet.controlCharacters.contains($0) } }.prefix(40))
         return PairLink(code: code, name: name.isEmpty ? "Computer" : name, port: port, hosts: Array(hosts))

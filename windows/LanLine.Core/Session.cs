@@ -573,6 +573,18 @@ public sealed class Session : IDisposable
         BecomeUp(l, f.Name ?? l.Peer);
     }
 
+    /// <summary>A Bonjour host name ("Toms-MacBook-Pro.local", beta.12): letters, digits and hyphens per label,
+    /// ending in ".local". The same rule as the Mac.</summary>
+    public static bool IsLocalHostName(string s)
+    {
+        if (s.Length > 253 || !s.EndsWith(".local", StringComparison.OrdinalIgnoreCase)) return false;
+        var labels = s.Split('.');
+        return labels.Length >= 2 && labels.All(l => l.Length is >= 1 and <= 63 && l[0] != '-' && l[^1] != '-' && l.All(c => c < 128 && (char.IsLetterOrDigit(c) || c == '-')));
+    }
+
+    /// <summary>What a partner may give as an address to dial: IPv4, or (beta.12) a .local host name.</summary>
+    public static bool IsDialableHost(string s) => IsIPv4(s) || IsLocalHostName(s);
+
     internal static bool IsIPv4(string a) =>
         System.Net.IPAddress.TryParse(a, out var ip) && ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork && a.Count(c => c == '.') == 3;
 
@@ -691,7 +703,7 @@ public sealed class Session : IDisposable
                 if (r != _token) { _token = r; Emit(new SessionEvent.Rekeyed(r)); }
                 break;
             case "addrs" when Role is Role.Dial:
-                var addrs = (f.Addrs ?? []).Where(IsIPv4).Take(8).ToArray();
+                var addrs = (f.Addrs ?? []).Where(IsDialableHost).Take(8).ToArray();   // beta.12: a .local name too
                 if (addrs.Length > 0) Emit(new SessionEvent.PeerAddresses(addrs));
                 break;
             case "version":   // the peer's version and the newest it knows of; strict parse, allowlisted links only

@@ -13,9 +13,39 @@ namespace LanLine.App;
 /// </summary>
 sealed partial class MainWindow
 {
-    static readonly Lazy<System.Media.SoundPlayer> ArriveSound = new(() => Player(Chime.Kind.Arrive));
-    static readonly Lazy<System.Media.SoundPlayer> SentSound = new(() => Player(Chime.Kind.Sent));
+    static readonly Dictionary<Chime.Kind, System.Media.SoundPlayer> Players = [];
     readonly SoundGate _soundGate = new();
+
+    static System.Media.SoundPlayer PlayerFor(Chime.Kind k)
+    {
+        if (!Players.TryGetValue(k, out var p)) Players[k] = p = Player(k);
+        return p;
+    }
+
+    static void Play(Chime.Kind? k)
+    {
+        if (k is not { } kind) return;   // None
+        try { PlayerFor(kind).Play(); } catch (Exception) { }   // no audio device: stay quiet
+    }
+
+    /// <summary>Settings' ▶ (beta.12): plays the choice even with Play sounds off (the user asked to hear it).</summary>
+    internal static void PreviewSound(ArrivalSound s) => Play(s.Kind);
+
+    /// <summary>A toast was shown (silently): play the chosen sound, unless sounds are off or Windows is holding
+    /// notifications back (Do not disturb / quiet hours, presentation mode, a full-screen app or game).</summary>
+    void ToastSound()
+    {
+        if (_demo || !_storage.SoundsValue || !NotificationsAccepted()) return;
+        Play(_storage.ArrivalSoundValue.Kind);
+    }
+
+    [System.Runtime.InteropServices.DllImport("shell32.dll")] static extern int SHQueryUserNotificationState(out int state);
+    const int QUNS_ACCEPTS_NOTIFICATIONS = 5;
+    static bool NotificationsAccepted()
+    {
+        try { return SHQueryUserNotificationState(out var s) == 0 && s == QUNS_ACCEPTS_NOTIFICATIONS; }
+        catch (Exception) { return false; }
+    }
 
     static System.Media.SoundPlayer Player(Chime.Kind k)
     {
@@ -29,13 +59,13 @@ sealed partial class MainWindow
     void ChimeArrival(bool notificationShown)
     {
         if (_demo || !_soundGate.Arrive(_storage.SoundsValue, notificationShown, DateTime.UtcNow)) return;
-        try { ArriveSound.Value.Play(); } catch (Exception) { }   // no audio device: stay quiet
+        Play(_storage.ArrivalSoundValue.Kind);
     }
 
     void TickSent()
     {
         if (_demo || !_storage.SoundsValue) return;
-        try { SentSound.Value.Play(); } catch (Exception) { }
+        Play(Chime.Kind.Sent);
     }
 
     /// <summary>A new item rises into place: from 94 % and 8 px lower, fading in, over 280 ms (ease out).</summary>

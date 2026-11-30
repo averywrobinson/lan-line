@@ -389,7 +389,27 @@ private struct ArrivalRows: View {
                 Text("Play sounds").font(.system(size: fs(12))).foregroundStyle(p.text)
             }
             .toggleStyle(.switch).controlSize(.small)
-            .help("A soft chime when something arrives while you're in Lan-Line, and a quiet tick when you send")
+            .help("A sound when something arrives, and a quiet tick when you send")
+            // beta.12: pick the sound for new items; the notification banner plays the same one.
+            HStack(spacing: 8) {
+                Text("Sound for new items").font(.system(size: fs(12))).foregroundStyle(draft.soundsValue ? p.text : p.textSecondary)
+                Picker("", selection: Binding(get: { draft.arrivalSoundValue },
+                                              set: { s in draft.arrivalSound = s == .standard ? nil : s.rawValue; model.settingsActions.previewSound(s) })) {
+                    ForEach(ArrivalSound.allCases.filter { $0 != .none }, id: \.self) { Text($0.title).tag($0) }
+                    Divider()
+                    Text(ArrivalSound.none.title).tag(ArrivalSound.none)
+                }
+                .labelsHidden().pickerStyle(.menu).fixedSize()
+                .accessibilityLabel("Sound for new items")
+                Button { model.settingsActions.previewSound(draft.arrivalSoundValue) } label: {
+                    Image(systemName: "play.fill").font(.system(size: fs(10)))
+                }
+                .controlSize(.small)
+                .disabled(draft.arrivalSoundValue == .none)
+                .help("Play it")
+                .accessibilityLabel("Play \(draft.arrivalSoundValue.title)")
+            }
+            .disabled(!draft.soundsValue)
             Text("Notifications appear only while you're using another app, with Copy for texts and Open or Show in Finder for files. Banners and sounds follow System Settings → Notifications.")
                 .font(.system(size: fs(11))).foregroundStyle(p.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)

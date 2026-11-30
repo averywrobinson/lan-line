@@ -50,11 +50,11 @@ var tests = new List<(string Name, Func<Task> Body)>
     ("config migrates single pairing", T.CfgMigrate), ("config add, forget, rename, cap", T.CfgAddForget),
     ("hub triangle and everyone", T.HubTriangle), ("hub wrong secret refused", T.HubWrongSecret), ("hub same partner replaces only itself", T.HubReplace),
     ("hub offline partner gets queued items", T.HubOffline), ("hub pairing adds a partner, forget drops it", T.HubPairing),
-    ("hub discovery answers per partner", T.HubResponder), ("hub finds a moved partner", T.HubFindMoved),
+    ("hub discovery answers per partner", T.HubResponder), ("hub finds a moved partner", T.HubFindMoved), ("bonjour: host names, links and adverts", T.BonjourRules), ("bonjour: a .local name reaches the dialer", T.BonjourAddrs), ("bonjour: the hub re-advertises when partners change", T.BonjourHubAdvert),
     ("pairing: connected with old id after rename finishes", T.PbOldId), ("pairing: connected before peerDevice", T.PbConnectedFirst),
     ("pairing: late rekey reaches renamed partner", T.PbLateRekey), ("pairing: same computer again replaces it", T.PbRePair),
     ("pairing: legacy partner learns device id", T.PbLegacy), ("pairing through hubs with async delivery", T.PbHubs),
-    ("stage: args checked", T.StageArgs), ("stage: pipe hands paths over", T.StagePipe), ("glass opacity setting", T.GlassOpacity), ("keep running when closed setting", T.KeepRunning), ("arrival notices", T.ArrivalNotices), ("notice links and pipe", T.NoticeLinks), ("unread badge and sign-in value", T.UnreadAndSignIn), ("preview kinds and paging", T.PreviewKinds), ("transfer rate", T.TransferRates), ("progress and cancel: incoming progress", T.IncomingProgress), ("progress and cancel: small file no card", T.SmallFileNoCard), ("progress and cancel: sender cancels", T.SenderCancels), ("progress and cancel: sender cancels, old receiver", T.SenderCancelsOldReceiver), ("progress and cancel: receiver cancels", T.ReceiverCancels), ("progress and cancel: queued item", T.CancelQueued), ("progress and cancel: folder either side", T.FolderCancel), ("shortcuts", T.Shortcuts), ("sounds", T.Sounds), ("history and search", T.HistoryAndSearch), ("beta.10 sorts after beta.9", T.TwoDigitBeta), ("clipboard sharing: rules", T.ClipRulesTest), ("clipboard sharing: round trip, never queued", T.ClipRoundTrip), ("clipboard sharing: old partner", T.ClipOldPartner), ("clipboard sharing: during a file", T.ClipMidFile), ("receive options", T.ReceiveOptionsTest), ("receive options: session switches folder", T.SessionSwitchesFolder), ("resume: from where it stopped", T.ResumeWhereStopped), ("resume: older receiver starts over", T.ResumeOldReceiver), ("resume: older sender starts over", T.ResumeOldSender), ("resume: damaged partial caught", T.ResumeDamaged), ("smart items", T.SmartItems), ("pair link", T.PairLinkTest), ("link launch reads no other flags", T.LinkLaunchArgs), ("a big first message from a stranger is dropped", T.BigFirstMessage),
+    ("stage: args checked", T.StageArgs), ("stage: pipe hands paths over", T.StagePipe), ("glass opacity setting", T.GlassOpacity), ("keep running when closed setting", T.KeepRunning), ("arrival notices", T.ArrivalNotices), ("notice links and pipe", T.NoticeLinks), ("unread badge and sign-in value", T.UnreadAndSignIn), ("preview kinds and paging", T.PreviewKinds), ("transfer rate", T.TransferRates), ("progress and cancel: incoming progress", T.IncomingProgress), ("progress and cancel: small file no card", T.SmallFileNoCard), ("progress and cancel: sender cancels", T.SenderCancels), ("progress and cancel: sender cancels, old receiver", T.SenderCancelsOldReceiver), ("progress and cancel: receiver cancels", T.ReceiverCancels), ("progress and cancel: queued item", T.CancelQueued), ("progress and cancel: folder either side", T.FolderCancel), ("shortcuts", T.Shortcuts), ("sounds", T.Sounds), ("arrival sounds", T.ArrivalSounds), ("history and search", T.HistoryAndSearch), ("beta.10 sorts after beta.9", T.TwoDigitBeta), ("clipboard sharing: rules", T.ClipRulesTest), ("clipboard sharing: round trip, never queued", T.ClipRoundTrip), ("clipboard sharing: old partner", T.ClipOldPartner), ("clipboard sharing: during a file", T.ClipMidFile), ("receive options", T.ReceiveOptionsTest), ("receive options: session switches folder", T.SessionSwitchesFolder), ("resume: from where it stopped", T.ResumeWhereStopped), ("resume: older receiver starts over", T.ResumeOldReceiver), ("resume: older sender starts over", T.ResumeOldSender), ("resume: damaged partial caught", T.ResumeDamaged), ("smart items", T.SmartItems), ("pair link", T.PairLinkTest), ("link launch reads no other flags", T.LinkLaunchArgs), ("a big first message from a stranger is dropped", T.BigFirstMessage),
     ("review: folder cancelled between files starts one next item", T.ReviewFolderCancelGap), ("review: finishes where it started", T.ReviewFinishesWhereStarted),
     ("review: resume refused without room", T.ReviewResumeNoRoom), ("review: orphan parts swept", T.ReviewOrphans),
     ("review: kept partial survives a session swap", T.ReviewPartialSurvivesSwap), ("review: stop deletes kept partials", T.ReviewStopDeletesPartials),
@@ -1976,6 +1976,81 @@ static class T
         finally { d.Stop(); l.Stop(); }
     }
 
+    // ---------- beta.12: finding a moved partner with Bonjour (the Mac pins the same rules in BonjourTests) ----------
+
+    public static Task BonjourRules()
+    {
+        foreach (var ok in new[] { "Toms-MacBook-Pro.local", "studio.local", "A1.LOCAL", "STUDIO-PC.local" }) H.True(Session.IsLocalHostName(ok), ok);
+        foreach (var bad in new[] { "example.com", "local", ".local", "-bad.local", "bad-.local", "a..local", "sp ace.local", "evil.local.example.com", "ümlaut.local", new string('a', 64) + ".local", "192.168.1.5" })
+            H.True(!Session.IsLocalHostName(bad), bad);
+        H.True(Session.IsDialableHost("192.168.1.5") && Session.IsDialableHost("Studio-Mac.local") && !Session.IsDialableHost("attacker.example.com"), "dialable");
+        var link = PairLink.Parse(new PairLink("7QK4M2XH9C", "Studio PC", 47830, ["192.168.1.20", "STUDIO-PC.local"]).Url);
+        H.True(link != null && link.Hosts.SequenceEqual(["192.168.1.20", "STUDIO-PC.local"]), "link keeps the .local name");
+        H.True(PairLink.Parse("lanline://pair?v=1&c=7QK4M2XH9C&n=M&p=47830&h=evil.example.com") == null, "no other names");
+        var secret = Secrets.NewToken(); var pid = PairCode.PairId(secret);
+        var t = Bonjour.Txt("device-abc12345", [pid, "not hex!"], "STUDIO-PC.local");
+        H.Eq("dev,host,pairs,v", string.Join(",", t.Keys.Order()), "TXT keys");
+        H.Eq(pid, t["pairs"], "bad pair ids left out");
+        H.True(!string.Concat(t.Values).Contains(secret) && !string.Concat(t.Values).Contains(secret[..16]), "never the secret");
+        H.True(!Bonjour.Txt("d-12345678", [], "evil.example.com").ContainsKey("host"), "no non-.local host");
+        var ps = Bonjour.Peers("Studio Mac", new Dictionary<string, string> { ["v"] = "1", ["dev"] = "device-abc12345", ["pairs"] = "0a1b2c3d4e5f6071,ffffffff00000000", ["host"] = "Studio-Mac.local" }, 47830);
+        H.Eq("0a1b2c3d4e5f6071,ffffffff00000000", string.Join(",", ps.Select(p => p.PairId)), "one per pair id");
+        H.True(ps.All(p => p.Host == "Studio-Mac.local" && p.Device == "device-abc12345"), "host and device");
+        H.Eq(0, Bonjour.Peers("M", new Dictionary<string, string> { ["v"] = "1", ["dev"] = "device-abc12345" }, 1).Count, "no host: nothing to dial");
+        H.Eq(0, Bonjour.Peers("M", new Dictionary<string, string> { ["v"] = "1", ["dev"] = "device-abc12345", ["host"] = "8.8.8.8" }, 1).Count, "a .local host, not an address");
+        H.Eq("a,b,c,M.local,d,e", string.Join(",", Bonjour.Addresses(["a", "b", "c", "d", "e"], "M.local")), "within a link's four");
+        H.Eq("10.0.0.2", string.Join(",", Bonjour.Addresses(["10.0.0.2"], "evil.example.com")), "only a .local name is added");
+        return Task.CompletedTask;
+    }
+
+    public static async Task BonjourAddrs()
+    {
+        var secret = Secrets.NewToken();
+        HubRec rl = new(), rd = new();
+        var lc = HubCfg("bj-adv-l", "device-advpc");
+        lc = new HubConfig { Name = lc.Name, DeviceId = lc.DeviceId, DownloadDir = lc.DownloadDir, Port = 0, BindHost = "127.0.0.1", Tune = lc.Tune, Advertise = ["127.0.0.1", "Adv-PC.local"] };
+        var l = new Hub(lc, [P("device-advphone", "Phone", secret, "listen")], rl.Add);
+        l.Start();
+        await H.Until(() => rl.Port != null, "listening", 5);
+        var d = new Hub(HubCfg("bj-adv-d", "device-advphone"), [P("device-advpc", "PC", secret, "connect", rl.Port) with { Hosts = ["127.0.0.1"] }], rd.Add);
+        d.Start();
+        try { await H.Until(() => rd.All.OfType<HubEvent.PeerAddresses>().Any(p => p.Addrs.SequenceEqual(["127.0.0.1", "Adv-PC.local"])), "the dialer hears the .local name", 10); }
+        finally { d.Stop(); l.Stop(); }
+    }
+
+    public static async Task BonjourHubAdvert()
+    {
+        var s1 = Secrets.NewToken(); var s2 = Secrets.NewToken();
+        HubRec r = new();
+        var hub = new Hub(HubCfg("bj-hub", "device-bjhub"), [P("device-phone1", "Phone", s1, "listen"), P("device-mac1", "Mac", Secrets.NewToken(), "connect", 9)], r.Add);
+        var adverts = new List<(int Port, Dictionary<string, string> Txt)>();
+        var withdrawn = 0;
+        hub.Start();
+        try
+        {
+            await H.Until(() => r.Port != null, "listening", 5);
+            hub.StartBonjour("Test-PC.local", (port, txt) => { lock (adverts) adverts.Add((port, txt)); return new Withdraw(() => Interlocked.Increment(ref withdrawn)); });
+            await H.Until(() => { lock (adverts) return adverts.Count == 1; }, "advertised", 5);
+            lock (adverts)
+            {
+                H.Eq(r.Port, adverts[0].Port, "on the listening port");
+                H.Eq(PairCode.PairId(s1), adverts[0].Txt["pairs"], "only partners that dial us");
+                H.Eq("Test-PC.local", adverts[0].Txt["host"], "the .local name");
+            }
+            hub.Add(P("device-phone2", "Phone 2", s2, "listen"), pairing: false);
+            await H.Until(() => { lock (adverts) return adverts.Count == 2; }, "re-advertised after add", 5);
+            lock (adverts) H.Eq($"{PairCode.PairId(s1)},{PairCode.PairId(s2)}", adverts[1].Txt["pairs"], "both phones");
+            hub.Remove("device-phone1");
+            await H.Until(() => { lock (adverts) return adverts.Count == 3; }, "re-advertised after forget", 5);
+            lock (adverts) H.Eq(PairCode.PairId(s2), adverts[2].Txt["pairs"], "the forgotten one is gone");
+            H.Eq(2, Volatile.Read(ref withdrawn), "each older advert withdrawn");
+        }
+        finally { hub.Stop(); }
+        H.Eq(3, Volatile.Read(ref withdrawn), "withdrawn on stop");
+    }
+
+    sealed class Withdraw(Action a) : IDisposable { public void Dispose() => a(); }
+
     // ---------- beta.8: pairing bookkeeping (the "second computer never finishes" fix) ----------
 
     static PairingBook Book(params Partner[] peers) => new(new DeviceConfig { DeviceId = "device-self", Peers = [.. peers] });
@@ -2501,6 +2576,47 @@ static class T
         H.True(new StorageSettings().SoundsValue, "on by default");
         if (Environment.GetEnvironmentVariable("LANLINE_CHIME_DIR") is { } cd)   // a parity check against the Mac's files
         { File.WriteAllBytes(Path.Combine(cd, "arrive.wav"), a); File.WriteAllBytes(Path.Combine(cd, "sent.wav"), sw); }
+        return Task.CompletedTask;
+    }
+
+    /// <summary>The sound for new items (beta.12); the Mac pins the same counts and hashes (ArrivalSoundTests).</summary>
+    public static Task ArrivalSounds()
+    {
+        var pinned = new Dictionary<string, (int Samples, string Sha)>
+        {
+            ["chime"] = (18_742, "cb7ee53dac2a1d3b409a8dc5be032dd6a230b818ab13093fdd13ae14ae38ae9d"),
+            ["bell"] = (27_342, "1e83c30df966c1e736c490ab5467d222ff57220cd44559f40ecda5f3e6fb0996"),
+            ["drop"] = (18_522, "f35400782e58d0fec6c8517e879b740ad73cc4e3da92ef215f365a28f6b25763"),
+            ["ping"] = (10_584, "f5c1047f071a28d8045b391ef0ed0114939dd985a7e38d7bccde37118200eb7b"),
+            ["pop"] = (7_497, "872bcf010c6e7f032bd5344d423891b0fa61d7ceaa9eaf7ca67772402ae8090d"),
+            ["glow"] = (25_578, "7bfa6c10fab6151990522c76bbabc4c94cfff977d762758a653210442408345b"),
+        };
+        H.Eq("chime,bell,drop,ping,pop,glow,none", string.Join(",", ArrivalSound.All.Select(s => s.Id)), "ids, in order (same as the Mac)");
+        H.Eq("Chime,Bell,Drop,Ping,Pop,Glow,None", string.Join(",", ArrivalSound.All.Select(s => s.Title)), "names");
+        foreach (var s in ArrivalSound.All.Where(s => s.Kind != null))
+        {
+            var smp = Chime.Samples(s.Kind!.Value); var w = Chime.Wav(s.Kind.Value);
+            H.Eq(pinned[s.Id].Samples, smp.Length, $"{s.Title} samples");
+            H.Eq(pinned[s.Id].Sha, Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(w)), $"{s.Title} byte-identical with the Mac");
+            var peak = smp.Max(x => Math.Abs((int)x));
+            H.True(peak is >= 8_000 and <= 16_000, $"{s.Title}: soft, never clipping: {peak}");
+        }
+        H.Eq(ArrivalSound.Chime, ArrivalSound.From(null), "unset = Chime");
+        H.Eq("glow", ArrivalSound.From("glow").Id, "saved id");
+        H.Eq(ArrivalSound.Chime, ArrivalSound.From("trumpet"), "unknown id = Chime");
+        H.Eq(null, ArrivalSound.None.Kind, "None plays nothing");
+        H.True(ToastXml.Build(new ArrivalNotice("t", "b", []), _ => 1).Contains("<audio silent=\"true\"/>"), "the toast is silent: Lan-Line plays the chosen sound");
+        var st = new StorageSettings();
+        H.True(st.ArrivalSound == null && st.ArrivalSoundValue == ArrivalSound.Chime, "default Chime");
+        var dir = Directory.CreateTempSubdirectory("ll-snd").FullName;
+        try
+        {
+            var path = Path.Combine(dir, "settings.json");
+            st.ArrivalSound = "ping"; st.Save(path);
+            H.Eq("ping", StorageSettings.Load(path).ArrivalSoundValue.Id, "saved and read back");
+            H.True(File.ReadAllText(path).Contains("\"arrivalSound\": \"ping\""), "same key as the Mac");
+        }
+        finally { Directory.Delete(dir, true); }
         return Task.CompletedTask;
     }
 
