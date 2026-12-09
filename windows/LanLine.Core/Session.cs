@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Net.WebSockets;
 using System.Security.Cryptography;
 
@@ -144,7 +145,7 @@ public sealed class Session : IDisposable
         public string? Folder, Dir; public bool Acked;
         /// <summary>A single file: the folder it is saved in, fixed when it began.</summary>
         public string? Dest;
-        public string? Part; public FileStream? Stream; public IncrementalHash Hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        public string? Part; public FileStream? Stream; public IncrementalHash? Hasher;
         public long Received; public string? Reject;
     }
     sealed class InFolder
@@ -197,6 +198,8 @@ public sealed class Session : IDisposable
     }
     InFile? _in;
     readonly HashSet<string> _done = [];
+    readonly Queue<string> _doneOrder = [];
+    const int MaxDone = 2000;
     DateTime _lastHeard, _lastBeat;
 
     public Session(Role role, SessionConfig config, Action<SessionEvent> handler, Func<DateTime>? clock = null, SerialQueue? queue = null)
@@ -230,6 +233,7 @@ public sealed class Session : IDisposable
             foreach (var l in _pending.Keys.ToList()) l.Close("stopped");
             _pending.Clear();
             _dialing?.Close("stopped"); _dialing = null;
+            ClearDialHs();
             _link?.Close("stopped");   // LinkDown shelves a file in mid-air and a part being rehashed
             ShelveRehash();
             var kept = new Dictionary<string, Partial>(_partials);
@@ -467,6 +471,18 @@ public sealed class Session : IDisposable
         _q.PostAfter(TimeSpan.FromSeconds(delay), () => { if (gen == _redialGen && _dialing == null && !_linkUp) DialNext(); });
     }
 
+    void ClearDialHs() { _dialHs?.Dispose(); _dialHs = null; }
+
+    bool MarkDone(string id)
+    {
+        if (!_done.Add(id)) return false;
+        _doneOrder.Enqueue(id);
+        while (_done.Count > MaxDone && _doneOrder.TryDequeue(out var old)) _done.Remove(old);
+        return true;
+    }
+
+    static void CloseFileSend(FileSend f) { f.Fs.Dispose(); f.Hasher?.Dispose(); f.Hasher = null; }
+
     // ---------- link events ----------
 
     void OnLinkEvent(Link l, LinkEvent ev)
@@ -477,6 +493,7 @@ public sealed class Session : IDisposable
             case LinkEventKind.Ready:
                 if (ReferenceEquals(l, _dialing))
                 {
+                    ClearDialHs();
                     _dialHs = new DialerHandshake(_token, Config.Name);
                     l.SendText((_dialHs.Hello with { Caps = Config.Caps, Device = Config.DeviceId.Length > 0 ? Config.DeviceId : null }).Json);   // outside the MAC: stripping it only means beta.5 behaviour
                 }
@@ -490,7 +507,7 @@ public sealed class Session : IDisposable
                     var reason = ev.Reason ?? "dial failed";
                     if (_dialHs != null && (reason == "closed by peer" || reason.StartsWith("receive:")))
                         reason = "Can't connect: update Lan-Line on the other computer too (it may run an older version).";
-                    _dialHs = null;
+                    ClearDialHs();
                     Emit(new SessionEvent.Status(reason));
                     ScheduleRedial(afterFailure: true);
                 }
@@ -502,7 +519,7 @@ public sealed class Session : IDisposable
                 else if (ReferenceEquals(l, _dialing)) HandleHelloOk(ev.Text!, l);
                 break;
             case LinkEventKind.Data:
-                if (isActive) { _lastHeard = _now(); HandleChunk(ev.Data!); }
+                if (isActive) { _lastHeard = _now(); HandleChunk(ev.Data!.AsSpan(ev.Offset, ev.Length)); }
                 else l.Close("binary before hello");
                 break;
         }
@@ -557,7 +574,7 @@ public sealed class Session : IDisposable
         var f = Frame.Decode(s);
         if (f is { Type: "error" })
         {
-            _dialHs = null;
+            ClearDialHs();
             l.Close(f.Err switch
             {
                 "upgrade" => "Can't connect: the other computer runs a newer Lan-Line. Update this one.",
@@ -568,14 +585,14 @@ public sealed class Session : IDisposable
         }
         if (f == null || _dialHs?.Finish(f) is not { } ch)
         {
-            _dialHs = null;
+            ClearDialHs();
             l.Close("Refused: the other computer's reply doesn't match this pairing.");
             return;
         }
         l.Secure = ch;
         _peerCaps = [.. f.Caps ?? []];
         if (f.Device is { } dev && IsDeviceId(dev)) Emit(new SessionEvent.PeerDevice(dev));
-        _dialHs = null;
+        ClearDialHs();
         _dialing = null;
         _attempt = 0;
         BecomeUp(l, f.Name ?? l.Peer);
@@ -616,7 +633,7 @@ public sealed class Session : IDisposable
         _wireItem = null;
         _hashingPrefix = null;
         ShelveRehash();
-        if (_fileSend is { } fsend) { fsend.Fs.Dispose(); _fileSend = null; }
+        if (_fileSend is { } fsend) { CloseFileSend(fsend); _fileSend = null; }
         // A half-received file: kept for the sender to resume ("resume" cap), else thrown away.
         if (_in is { Folder: null, Reject: null, Part: { } part } kin && kin.Received > 0 && _peerCaps.Contains("resume"))
         {
@@ -676,7 +693,7 @@ public sealed class Session : IDisposable
         switch (f.Type)
         {
             case "text" when f.Id != null && f.Text != null:
-                if (_done.Add(f.Id))
+                if (MarkDone(f.Id))
                     Emit(new SessionEvent.Received(new Item(f.Id, true, f.Text, null, f.Text.Length, null, ItemState.ReceivedState)));
                 if (!Config.HoldTextAcksForTests) l.SendText(Frame.Ack(f.Id, true).Json);
                 break;
@@ -771,7 +788,7 @@ public sealed class Session : IDisposable
                 if (_fileSend is { } fsend && fsend.ItemId == f.Id)   // refused while streaming (too big): stop now
                 {
                     _fileSend = null;
-                    fsend.Fs.Dispose();
+                    CloseFileSend(fsend);
                 }
                 Release(f.Id);
                 break;
@@ -877,6 +894,7 @@ public sealed class Session : IDisposable
             Directory.CreateDirectory(dir);
             f.Part = Path.Combine(dir, $".{f.Name}.{Guid.NewGuid().ToString("N")[..8]}.part");
             f.Stream = new FileStream(f.Part, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1 << 16);
+            f.Hasher ??= IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         }
         catch (Exception e) { f.Reject = $"cannot write: {e.Message}"; }
     }
@@ -967,17 +985,17 @@ public sealed class Session : IDisposable
             return;
         }
         if (_progress?.Item.Id == d.Id) _progress = null;   // Received replaces the progress card
-        _done.Add(d.Id);
+        MarkDone(d.Id);
         l.SendText(Frame.Ack(d.Id, true).Json);
         Emit(new SessionEvent.Received(new Item(d.Id, true, null, Path.GetFileName(dest), d.Size, dest, ItemState.ReceivedState, d.Count)));
     }
 
-    void HandleChunk(byte[] d)
+    void HandleChunk(ReadOnlySpan<byte> d)
     {
         if (_in is not { } f || f.Reject != null) return;
         f.Received += d.Length;
         if (f.Received > f.Size) { f.Reject = "size mismatch"; DropPart(f); return; }
-        try { f.Stream!.Write(d); f.Hasher.AppendData(d); Progressed(d.Length); }
+        try { f.Stream!.Write(d); f.Hasher!.AppendData(d); Progressed(d.Length); }
         catch (Exception e) { f.Reject = $"write failed: {e.Message}"; DropPart(f); }
     }
 
@@ -985,6 +1003,8 @@ public sealed class Session : IDisposable
     {
         try { f.Stream?.Dispose(); } catch (Exception) { }
         f.Stream = null;
+        try { f.Hasher?.Dispose(); } catch (Exception) { }
+        f.Hasher = null;
         if (f.Part != null) try { File.Delete(f.Part); } catch (Exception) { }
         f.Part = null;
     }
@@ -1000,10 +1020,11 @@ public sealed class Session : IDisposable
     {
         var reason = f.Reject;
         if (reason == null && f.Received != f.Size) reason = "size mismatch";
-        var digest = Convert.ToHexStringLower(f.Hasher.GetHashAndReset());
+        var digest = f.Hasher != null ? Convert.ToHexStringLower(f.Hasher.GetHashAndReset()) : "";
         if (reason == null && digest != (f.Sha ?? endSha)) reason = "sha256 mismatch";
         try { f.Stream?.Dispose(); } catch (Exception) { }
         f.Stream = null;
+        f.Hasher?.Dispose(); f.Hasher = null;
         if (reason != null)
         {
             DropPart(f);
@@ -1046,7 +1067,7 @@ public sealed class Session : IDisposable
             return;
         }
         if (_progress?.Item.Id == f.Id) _progress = null;   // Received replaces the progress card
-        _done.Add(f.Id);
+        MarkDone(f.Id);
         l.SendText(Frame.Ack(f.Id, true).Json);
         Emit(new SessionEvent.Received(new Item(f.Id, true, null, Path.GetFileName(dest), f.Size, dest, ItemState.ReceivedState)));
     }
@@ -1088,7 +1109,7 @@ public sealed class Session : IDisposable
             if (_fileSend is { } fs && fs.ItemId == id)
             {
                 _fileSend = null;
-                fs.Fs.Dispose();
+                CloseFileSend(fs);
                 if (viaCancel) l.SendText(Frame.Cancel(id).Json);
                 else
                 {
@@ -1318,50 +1339,59 @@ public sealed class Session : IDisposable
     void FillWindow(FileSend f)
     {
         if (!ReferenceEquals(f, _fileSend) || !ReferenceEquals(f.Link, _link) || !_linkUp) return;   // resent later
-        if (!_out.Exists(x => x.Item.Id == f.ItemId)) { _fileSend = null; f.Fs.Dispose(); Release(f.ItemId); return; }   // refused
+        if (!_out.Exists(x => x.Item.Id == f.ItemId)) { _fileSend = null; CloseFileSend(f); Release(f.ItemId); return; }   // refused
         while (f.InFlight < Window && !f.Eof)
         {
-            byte[] chunk;
+            var buf = ArrayPool<byte>.Shared.Rent(Config.ChunkSize);
+            int n;
             try
             {
-                var buf = new byte[Config.ChunkSize];
-                var n = f.Fs.ReadAtLeast(buf, buf.Length, throwOnEndOfStream: false);
-                chunk = n == buf.Length ? buf : buf[..n];
+                n = f.Fs.ReadAtLeast(buf.AsSpan(0, Config.ChunkSize), Config.ChunkSize, throwOnEndOfStream: false);
             }
             catch (Exception)
             {
+                ArrayPool<byte>.Shared.Return(buf);
                 _fileSend = null;
-                f.Fs.Dispose();
+                CloseFileSend(f);
                 f.Link.Close("read failed mid-file");   // the peer drops the half file; we resend on reconnect
                 return;
             }
-            if (chunk.Length == 0) { f.Eof = true; break; }
-            f.Hasher?.AppendData(chunk);
+            if (n == 0) { ArrayPool<byte>.Shared.Return(buf); f.Eof = true; break; }
+            var span = buf.AsSpan(0, n);
+            f.Hasher?.AppendData(span);
             f.InFlight++;
-            f.Link.SendData(chunk, ok =>
+            var chunkLen = n;
+            try
             {
-                f.InFlight--;
-                if (!ok || !ReferenceEquals(f, _fileSend)) return;
-                f.SentBytes += chunk.Length;
-                var done = f.Base + f.SentBytes;
-                // progress events: each whole percent at most, and no more often than ProgressInterval
-                var step = f.Total > 0 ? (int)(done * 100 / f.Total) : 100;
-                var t = _now();
-                if (step != f.LastStep && (t - f.LastEmit >= Config.ProgressInterval || step == 100) && _out.Find(x => x.Item.Id == f.ItemId) is { } o)
+                f.Link.SendData(span, ok =>
                 {
-                    f.LastStep = step; f.LastEmit = t;
-                    o.Item = o.Item with { State = new ItemState(ItemStateKind.Sending, (double)done / Math.Max(f.Total, 1)) };
-                    Emit(new SessionEvent.Outgoing(o.Item));
-                }
-                FillWindow(f);
-            });
+                    f.InFlight--;
+                    if (!ok || !ReferenceEquals(f, _fileSend)) return;
+                    f.SentBytes += chunkLen;
+                    var done = f.Base + f.SentBytes;
+                    // progress events: each whole percent at most, and no more often than ProgressInterval
+                    var step = f.Total > 0 ? (int)(done * 100 / f.Total) : 100;
+                    var t = _now();
+                    if (step != f.LastStep && (t - f.LastEmit >= Config.ProgressInterval || step == 100) && _out.Find(x => x.Item.Id == f.ItemId) is { } o)
+                    {
+                        f.LastStep = step; f.LastEmit = t;
+                        o.Item = o.Item with { State = new ItemState(ItemStateKind.Sending, (double)done / Math.Max(f.Total, 1)) };
+                        Emit(new SessionEvent.Outgoing(o.Item));
+                    }
+                    FillWindow(f);
+                });
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(buf);
+            }
         }
         if (f.Eof && f.InFlight == 0)
         {
             _fileSend = null;
-            f.Fs.Dispose();
             var l = f.Link;
             var sha = f.Hasher is { } h ? Convert.ToHexStringLower(h.GetHashAndReset()) : null;
+            CloseFileSend(f);
             l.SendText(Frame.FileEnd(f.Id, sha).Json, ok =>
             {
                 if (f.Next is { } next) { if (ok && ReferenceEquals(l, _link)) next(); }

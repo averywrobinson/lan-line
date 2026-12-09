@@ -34,11 +34,29 @@ final class ClipboardShare {
         let pb = NSPasteboard.general
         guard pb.changeCount != lastCount else { return }
         lastCount = pb.changeCount
+        if pb.types?.contains(.fileURL) == true { return }
         let types = (pb.types ?? []).map(\.rawValue)
-        let content = Self.read(pb, pictures: model.storage.shareClipboardPicturesValue)
-        guard ClipRules.shouldSend(content, types: types, enabled: model.storage.shareClipboardValue, paused: model.clipPaused,
+        if let s = pb.string(forType: .string), !s.isEmpty {
+            sendIfAllowed(.text(s), types: types)
+        } else if model.storage.shareClipboardPicturesValue {
+            if let png = pb.data(forType: .png) {
+                sendIfAllowed(.png(png), types: types)
+            } else if let tiff = pb.data(forType: .tiff) {
+                Task.detached(priority: .userInitiated) {
+                    guard let rep = NSBitmapImageRep(data: tiff),
+                          let png = rep.representation(using: .png, properties: [:]) else { return }
+                    await MainActor.run { [weak self] in
+                        self?.sendIfAllowed(.png(png), types: types)
+                    }
+                }
+            }
+        }
+    }
+
+    private func sendIfAllowed(_ c: ClipContent, types: [String]) {
+        guard ClipRules.shouldSend(c, types: types, enabled: model.storage.shareClipboardValue, paused: model.clipPaused,
                                    pictures: model.storage.shareClipboardPicturesValue, lastFingerprint: lastFingerprint),
-              let c = content, let hub = model.hub else { return }
+              let hub = model.hub else { return }
         lastFingerprint = ClipRules.fingerprint(c)
         hub.sendClip(c) { [weak self] sent, tooOld in
             DispatchQueue.main.async {

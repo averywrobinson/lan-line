@@ -90,6 +90,7 @@ public enum KeyboardHelp {
             ("Items", [
                 Row(keys: k("⌘F", "Ctrl+F"), action: "Search the history"),
                 Row(keys: k("⌘↑", "Ctrl+↑"), action: "From the message box: select the newest item"),
+                Row(keys: k("⌘↓", "Ctrl+End"), action: "Jump to the bottom of the feed (the newest messages)"),
                 Row(keys: "↑ ↓", action: "Select the item above or below"),
                 Row(keys: "Space", action: "Preview the selected file"),
                 Row(keys: k("Return", "Enter"), action: "Open the selected file"),

@@ -47,43 +47,54 @@ sealed partial class MainWindow
         return IntPtr.Zero;
     }
 
-    void ClipChanged(object? s, EventArgs e)
+    async void ClipChanged(object? s, EventArgs e)
     {
-        _clipSettle?.Stop();
-        if (GetClipboardSequenceNumber() == _clipIgnoreSeq || _hub == null) return;   // what we just put there
-        ClipContent? content = null;
-        string[] formats = [];
-        var excluded = false;
-        for (var attempt = 0; attempt < 2 && content == null; attempt++)
+        try
         {
-            try
+            _clipSettle?.Stop();
+            if (GetClipboardSequenceNumber() == _clipIgnoreSeq || _hub == null) return;   // what we just put there
+            ClipContent? content = null;
+            string[] formats = [];
+            var excluded = false;
+            for (var attempt = 0; attempt < 2 && content == null; attempt++)
             {
-                var data = Clipboard.GetDataObject();
-                formats = data?.GetFormats(false) ?? [];
-                if (formats.Contains("CanIncludeInClipboardHistory") && data!.GetData("CanIncludeInClipboardHistory") is MemoryStream ms && ms.Length >= 4)
-                    excluded = BitConverter.ToInt32(ms.ToArray(), 0) == 0;
-                if (Clipboard.ContainsFileDropList()) return;
-                if (Clipboard.ContainsText()) content = new ClipContent.TextClip(Clipboard.GetText());
-                else if (_storage.ShareClipboardPicturesValue && Clipboard.ContainsImage() && Clipboard.GetImage() is { } img)
+                try
                 {
-                    var enc = new PngBitmapEncoder();
-                    enc.Frames.Add(BitmapFrame.Create(img));
-                    using var png = new MemoryStream();
-                    enc.Save(png);
-                    content = new ClipContent.PngClip(png.ToArray());
+                    var data = Clipboard.GetDataObject();
+                    formats = data?.GetFormats(false) ?? [];
+                    if (formats.Contains("CanIncludeInClipboardHistory") && data!.GetData("CanIncludeInClipboardHistory") is MemoryStream ms && ms.Length >= 4)
+                        excluded = BitConverter.ToInt32(ms.ToArray(), 0) == 0;
+                    if (Clipboard.ContainsFileDropList()) return;
+                    if (Clipboard.ContainsText()) content = new ClipContent.TextClip(Clipboard.GetText());
+                    else if (_storage.ShareClipboardPicturesValue && Clipboard.ContainsImage() && Clipboard.GetImage() is { } img)
+                    {
+                        var frame = BitmapFrame.Create(img);
+                        frame.Freeze();
+                        var bytes = await Task.Run(() =>
+                        {
+                            var enc = new PngBitmapEncoder();
+                            enc.Frames.Add(frame);
+                            using var png = new MemoryStream();
+                            enc.Save(png);
+                            return png.ToArray();
+                        });
+                        content = new ClipContent.PngClip(bytes);
+                    }
+                    else return;
                 }
-                else return;
+                catch (Exception) { await Task.Delay(60); }   // another app still has the clipboard open
             }
-            catch (Exception) { Thread.Sleep(60); }   // another app still has the clipboard open
+            if (!ClipRules.ShouldSend(content, formats, _storage.ShareClipboardValue, _clipPaused, _storage.ShareClipboardPicturesValue, _clipLastFingerprint, excluded)) return;
+            if (_hub == null) return;
+            _clipLastFingerprint = ClipRules.Fingerprint(content!);
+            _hub.SendClip(content!, (sent, tooOld) => Dispatcher.BeginInvoke(() =>
+            {
+                if (sent > 0 || tooOld == 0 || _clipToldOld) return;
+                _clipToldOld = true;
+                Note("To share the clipboard, update Lan-Line on the other computer too.", 10);
+            }));
         }
-        if (!ClipRules.ShouldSend(content, formats, _storage.ShareClipboardValue, _clipPaused, _storage.ShareClipboardPicturesValue, _clipLastFingerprint, excluded)) return;
-        _clipLastFingerprint = ClipRules.Fingerprint(content!);
-        _hub.SendClip(content!, (sent, tooOld) => Dispatcher.BeginInvoke(() =>
-        {
-            if (sent > 0 || tooOld == 0 || _clipToldOld) return;
-            _clipToldOld = true;
-            Note("To share the clipboard, update Lan-Line on the other computer too.", 10);
-        }));
+        catch (Exception) { }
     }
 
     /// <summary>A partner's clipboard arrived: put it on this PC's clipboard, and don't send it straight back.</summary>

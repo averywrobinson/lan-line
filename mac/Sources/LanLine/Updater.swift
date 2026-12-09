@@ -62,11 +62,22 @@ enum MacUpdater {
         let script = """
         pid=$1; app=$2; new=$3; old="$2.old-$$"
         for i in $(seq 1 300); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
-        kill -0 "$pid" 2>/dev/null && exit 1
+        if kill -0 "$pid" 2>/dev/null; then rm -rf "$new"; exit 1; fi
         if mv "$app" "$old"; then
-          if mv "$new" "$app"; then rm -rf "$old"; else mv "$old" "$app"; fi
+          if mv "$new" "$app"; then
+            rm -rf "$old"
+            [ "$4" = 1 ] && open "$app"
+          else
+            mv "$old" "$app"
+            rm -rf "$new"
+            [ "$4" = 1 ] && open "$app"
+            exit 1
+          fi
+        else
+          rm -rf "$new"
+          [ "$4" = 1 ] && open "$app"
+          exit 1
         fi
-        [ "$4" = 1 ] && open "$app"
         """
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/bin/sh")

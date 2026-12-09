@@ -185,6 +185,7 @@ sealed partial class MainWindow : Window
         var body = _body;
         body.Children.Add(_scroll);
         body.Children.Add(_empty);
+        body.Children.Add(BuildJumpButton());
         _composer = composer;
         _pairPanel = BuildPairPanel();
         _pairPanel.Visibility = Visibility.Collapsed;
@@ -510,7 +511,7 @@ sealed partial class MainWindow : Window
         row = new ItemRow(item, this);
         row.SetCaption(caption);
         _rows[item.Id] = row;
-        Append(row.View);
+        Append(row.View, item.Incoming);
         if (!_loadingHistory) AnimateIn(row.View, item.Incoming);
         if (Filtering && !_loadingHistory) RefreshResults();   // a new item that matches shows up in the results too
     }
@@ -594,8 +595,11 @@ sealed partial class MainWindow : Window
         return b;
     }
 
-    void Append(FrameworkElement v)
+    /// <summary>A new last row. incoming: true for a received item, false for one this computer sent, null for a note.
+    /// Scrolled up (beta.15), only your own sends move the feed; received items are counted on "Jump to bottom".</summary>
+    void Append(FrameworkElement v, bool? incoming = null)
     {
+        var arrival = _loadingHistory ? JumpToBottom.Arrival.Scroll : JumpToBottom.OnArrival(_jumpAway, incoming);
         _feed.Children.Add(v);
         while (_feed.Children.Count > MaxRows)
         {
@@ -603,8 +607,69 @@ sealed partial class MainWindow : Window
             _feed.Children.RemoveAt(0);
         }
         RefreshEmpty();
-        _scroll.ScrollToEnd();
+        if (arrival == JumpToBottom.Arrival.Scroll) _scroll.ScrollToEnd();
+        else if (arrival == JumpToBottom.Arrival.Count) { _jumpNew++; RefreshJump(); }
     }
+
+    // ---------- "Jump to bottom" (beta.15): a small pill above the message box while the feed is scrolled up
+
+    readonly Button _jump = new() { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, 0, 8), Visibility = Visibility.Collapsed, Cursor = Cursors.Hand };
+    readonly TextBlock _jumpText = new() { FontSize = 11.5, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
+    bool _jumpAway;
+    int _jumpNew;
+
+    /// <summary>--demo-jump: a long conversation; once laid out it scrolls up 400 px and two messages arrive, so the
+    /// button shows "Jump to bottom · 2 new" through the real scroll and arrival code (nothing pinned).</summary>
+    internal void DemoJump()
+    {
+        Item Text(string id, int i, bool incoming, string t) => new(id, incoming, t, null, t.Length, null, incoming ? ItemState.ReceivedState : ItemState.Delivered);
+        for (var i = 0; i < 30; i++)
+            Upsert(Text($"j{i}", i, i % 2 == 0, i % 3 == 0 ? $"Message {i}: the build finished, sending the logs over now." : $"Message {i}"));
+        Dispatcher.BeginInvoke(() =>
+        {
+            _scroll.ScrollToVerticalOffset(Math.Max(0, _scroll.ExtentHeight - _scroll.ViewportHeight - 400));
+            Dispatcher.BeginInvoke(() =>
+            {
+                Upsert(Text("n1", 0, true, "New message 1"));
+                Upsert(Text("n2", 0, true, "New message 2"));
+                DebugLog($"demo-jump: away={_jumpAway} new={_jumpNew} offset={_scroll.VerticalOffset:0} extent={_scroll.ExtentHeight:0} viewport={_scroll.ViewportHeight:0}");
+            }, System.Windows.Threading.DispatcherPriority.Background);
+        }, System.Windows.Threading.DispatcherPriority.Background);
+    }
+
+    FrameworkElement BuildJumpButton()
+    {
+        var arrow = new TextBlock { Text = "\uE74B", FontFamily = (FontFamily)Application.Current.Resources["IconFont"], FontSize = 10, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 1, 6, 0) };   // ArrowDown
+        arrow.SetResourceReference(TextBlock.ForegroundProperty, "Text");
+        _jumpText.SetResourceReference(TextBlock.ForegroundProperty, "Text");
+        var row = new StackPanel { Orientation = Orientation.Horizontal };
+        row.Children.Add(arrow); row.Children.Add(_jumpText);
+        var pill = new Border { CornerRadius = new CornerRadius(14), BorderThickness = new Thickness(1), Padding = new Thickness(12, 5, 13, 6), Child = row,
+                                Effect = new System.Windows.Media.Effects.DropShadowEffect { BlurRadius = 10, ShadowDepth = 1, Opacity = 0.18 } };
+        pill.SetResourceReference(Border.BackgroundProperty, "InputFill");
+        pill.SetResourceReference(Border.BorderBrushProperty, "InputStroke");
+        _jump.Template = new ControlTemplate(typeof(Button)) { VisualTree = new FrameworkElementFactory(typeof(ContentPresenter)) };
+        _jump.Content = pill;
+        _jump.ToolTip = "Go to the newest messages (Ctrl+End)";
+        _jump.Click += (_, _) => JumpToEnd();
+        _scroll.ScrollChanged += (_, _) => RefreshJump();
+        RefreshJump();
+        return _jump;
+    }
+
+    void RefreshJump()
+    {
+        var distance = _scroll.ExtentHeight - _scroll.VerticalOffset - _scroll.ViewportHeight;
+        var away = _scroll.ViewportHeight > 0 && JumpToBottom.Shows(distance, _scroll.ViewportHeight);
+        if (!away) _jumpNew = 0;
+        _jumpAway = away;
+        _jumpText.Text = JumpToBottom.Label(_jumpNew);
+        Automation(_jump, _jumpNew > 0 ? $"Jump to newest message, {_jumpNew} new" : "Jump to newest message");
+        _jump.Visibility = away ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    /// <summary>The button or Ctrl+End: to the newest messages.</summary>
+    void JumpToEnd() { _scroll.ScrollToEnd(); _jumpNew = 0; }
 
     // ---------- sending
 

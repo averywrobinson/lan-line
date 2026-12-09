@@ -29,6 +29,25 @@ final class DeviceConfigTests: XCTestCase {
         XCTAssertEqual((attrs[.posixPermissions] as? NSNumber)?.intValue, 0o600, "secrets: owner only")
     }
 
+    /// The pairing secrets are written owner-only from the start (beta.15): an old world-readable file is replaced by
+    /// a new 0600 one through a rename, and no temporary file is left behind.
+    func testSaveReplacesFileOwnerOnly() throws {
+        let u = try write(#"{"port":47830,"token":"ABCDE12345"}"#)
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: u.path)
+        let c = try DeviceConfig.load(from: u, defaultRole: "listen")
+        try c.save(to: u)
+        let attrs = try FileManager.default.attributesOfItem(atPath: u.path)
+        XCTAssertEqual((attrs[.posixPermissions] as? NSNumber)?.intValue, 0o600)
+        XCTAssertEqual(try DeviceConfig.load(from: u, defaultRole: "listen"), c)
+        let left = try FileManager.default.contentsOfDirectory(atPath: u.deletingLastPathComponent().path)
+        XCTAssertEqual(left, ["config.json"], "no temporary file left")
+        // a folder that doesn't exist yet is made
+        let fresh = tempDir("cfg-new").appendingPathComponent("sub/config.json")
+        try LanLineConfig(token: "ABCDE12345").save(to: fresh)
+        let fattrs = try FileManager.default.attributesOfItem(atPath: fresh.path)
+        XCTAssertEqual((fattrs[.posixPermissions] as? NSNumber)?.intValue, 0o600)
+    }
+
     func testMissingRoleUsesPlatformDefault() throws {
         let u = try write(#"{"port":47830,"token":"ABCDE12345"}"#)
         XCTAssertEqual(try DeviceConfig.load(from: u, defaultRole: "listen").peers.first?.role, "listen")

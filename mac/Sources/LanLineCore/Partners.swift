@@ -83,13 +83,11 @@ public struct DeviceConfig: Codable, Sendable, Equatable {
         return c
     }
 
-    /// Write atomically, readable by this user only (it holds secrets).
+    /// Write atomically, readable by this user only from the moment the file exists (it holds secrets).
     public func save(to url: URL = LanLineConfig.defaultURL) throws {
         var f = File(device_id: deviceID, port: port, peers: peers)
         if let first = peers.first { f.token = first.secret; f.hosts = first.hosts; f.role = first.role; f.peer = first.name }
         let enc = JSONEncoder(); enc.outputFormatting = [.prettyPrinted, .sortedKeys]; enc.dateEncodingStrategy = .iso8601
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try enc.encode(f).write(to: url, options: [.atomic])
-        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        try SecretFile.write(try enc.encode(f), to: url)
     }
 }

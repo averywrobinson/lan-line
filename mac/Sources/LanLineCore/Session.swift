@@ -231,6 +231,20 @@ public final class Session: @unchecked Sendable {
     private var peerCaps = Set<String>()
     private var latestKnown: Updates.Available?
     private var done = Set<String>()    // ids already delivered to us
+    private var doneOrder: [String] = []
+    private static let maxDone = 2000
+
+    @discardableResult
+    private func markDone(_ id: String) -> Bool {
+        guard done.insert(id).inserted else { return false }
+        doneOrder.append(id)
+        if done.count > Session.maxDone {
+            let drop = done.count - Session.maxDone
+            for old in doneOrder.prefix(drop) { done.remove(old) }
+            doneOrder.removeFirst(drop)
+        }
+        return true
+    }
     private var lastHeard = Date.distantPast
     private var lastBeat = Date.distantPast
 
@@ -729,7 +743,7 @@ public final class Session: @unchecked Sendable {
         switch f.type {
         case "text":
             guard let id = f.id, let text = f.text else { return }
-            if done.insert(id).inserted {
+            if markDone(id) {
                 emit(.received(Item(id: id, kind: .text(text), incoming: true, state: .received)))
             }
             if !config.holdTextAcksForTests { l.send(text: Frame.ack(id: id, ok: true).json) }
@@ -932,13 +946,20 @@ public final class Session: @unchecked Sendable {
         guard l === link, linkUp else { partials[id] = p; return }
         var f = InFile(id: id, name: name, size: size, sha: sha, folder: nil)
         f.dest = p.part.deletingLastPathComponent()
-        if let hasher, let wh = try? FileHandle(forWritingTo: p.part) {
-            try? wh.truncate(atOffset: UInt64(p.received))
-            _ = try? wh.seekToEnd()
-            f.part = p.part; f.handle = wh; f.hasher = hasher; f.received = p.received
-            inFile = f
-            l.send(text: Frame.resumeAt(id: id, offset: p.received).json)
-            return
+        if let hasher {
+            var opened: FileHandle?
+            do {
+                let wh = try FileHandle(forWritingTo: p.part)
+                opened = wh
+                try wh.truncate(atOffset: UInt64(p.received))
+                _ = try wh.seekToEnd()
+                f.part = p.part; f.handle = wh; f.hasher = hasher; f.received = p.received
+                inFile = f
+                l.send(text: Frame.resumeAt(id: id, offset: p.received).json)
+                return
+            } catch {
+                try? opened?.close()
+            }
         }
         try? FileManager.default.removeItem(at: p.part)   // nothing usable kept: from the start
         inProgress = nil
@@ -1000,7 +1021,7 @@ public final class Session: @unchecked Sendable {
             return
         }
         if inProgress?.id == d.id { inProgress = nil }   // .received replaces the progress card
-        done.insert(d.id)
+        markDone(d.id)
         l.send(text: Frame.ack(id: d.id, ok: true).json)
         emit(.received(Item(id: d.id, kind: .folder(name: dest.lastPathComponent, count: d.count, size: d.size, url: dest),
                             incoming: true, state: .received)))
@@ -1083,7 +1104,7 @@ public final class Session: @unchecked Sendable {
             return
         }
         if inProgress?.id == f.id { inProgress = nil }   // .received replaces the progress card
-        done.insert(f.id)
+        markDone(f.id)
         l.send(text: Frame.ack(id: f.id, ok: true).json)
         emit(.received(Item(id: f.id, kind: .file(name: dest.lastPathComponent, size: f.size, url: dest),
                             incoming: true, state: .received)))

@@ -115,6 +115,16 @@ final class AppModel: ObservableObject {
     @Published var partners: [PartnerInfo] = []
     /// Shared from another app, not sent yet.
     @Published var staged: [StagedItem] = []
+    /// "Jump to bottom" (beta.15): the feed is scrolled up; items received since; a click or ⌘↓ (the feed scrolls on each tick).
+    @Published var jumpAway = false
+    @Published var jumpNew = 0
+    @Published var jumpTick = 0
+
+    func setJumpAway(_ away: Bool) {
+        guard away != jumpAway else { return }
+        jumpAway = away
+        if !away { jumpNew = 0 }
+    }
     /// The connection-trouble alert (beta.14), and the alerts hidden with × (by problem and network).
     @Published var trouble: ConnectionDoctor.Diagnosis?
     var dismissedTrouble = Set<String>()

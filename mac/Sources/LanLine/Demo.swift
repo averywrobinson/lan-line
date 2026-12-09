@@ -117,6 +117,21 @@ enum Demo {
         m.showTrouble(ConnectionDoctor.diagnose(f))
     }
 
+    /// `--demo-jump`: a long conversation; it then scrolls up (to "j12") and two messages arrive, so the button shows
+    /// "Jump to bottom · 2 new" through the real scroll and arrival code (beta.15).
+    static func jump(_ m: AppModel) {
+        fill(m)
+        m.rows = (0..<30).map { i in
+            Row(id: "j\(i)", item: Item(id: "j\(i)", kind: .text(i % 3 == 0 ? "Message \(i): the build finished, sending the logs over now." : "Message \(i)"),
+                                       incoming: i % 2 == 0, state: i % 2 == 0 ? .received : .delivered))
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { m.highlightID = "j12" }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) {
+            for n in 1...2 { m.rows.append(Row(id: "n\(n)", item: Item(id: "n\(n)", kind: .text("New message \(n)"), incoming: true, state: .received))) }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) { FileHandle.standardError.write(Data("demo-jump: away=\(m.jumpAway) new=\(m.jumpNew)\n".utf8)) }
+    }
+
     static func fill(_ m: AppModel, empty: Bool = false) {
         m.connected = true
         m.peer = "Studio PC"

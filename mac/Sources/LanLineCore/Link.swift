@@ -50,6 +50,7 @@ final class Link: @unchecked Sendable {
     /// The hello and its answer are a few hundred bytes; see `WSParser.firstMessage`.
     static let firstMessage = 64 << 10
     private static let readSize = 256 * 1024
+    private var readBuf = [UInt8](repeating: 0, count: Link.readSize)
 
     private init(side: Side, fd: Int32, peer: String, queue: DispatchQueue, openedAt: Date) {
         self.side = side; self.fd = fd; self.peerDescription = peer; self.queue = queue; self.openedAt = openedAt
@@ -143,11 +144,10 @@ final class Link: @unchecked Sendable {
 
     private func readable() {
         guard !isClosed else { return }
-        var buf = [UInt8](repeating: 0, count: Link.readSize)
         while !isClosed {
-            let n = buf.withUnsafeMutableBytes { read(fd, $0.baseAddress, Link.readSize) }
+            let n = readBuf.withUnsafeMutableBytes { read(fd, $0.baseAddress, Link.readSize) }
             if n > 0 {
-                buf.withUnsafeBytes { incoming(UnsafeRawBufferPointer(rebasing: $0[0..<n])) }
+                readBuf.withUnsafeBytes { incoming(UnsafeRawBufferPointer(rebasing: $0[0..<n])) }
                 if n < Link.readSize { return }     // drained for now
             } else if n == 0 {
                 finish("closed by peer"); return
@@ -311,6 +311,13 @@ final class Link: @unchecked Sendable {
 }
 
 /// A listening TCP socket; each accepted connection becomes a server-side `Link`.
+func ipv4String(_ addr: in_addr) -> String {
+    var a = addr
+    var buf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+    guard inet_ntop(AF_INET, &a, &buf, socklen_t(buf.count)) != nil else { return "" }
+    return buf.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }
+}
+
 final class SocketListener: @unchecked Sendable {
     private var fd: Int32 = -1
     private var source: DispatchSourceRead?
@@ -349,7 +356,7 @@ final class SocketListener: @unchecked Sendable {
                 let c = withUnsafeMutablePointer(to: &peer) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { accept(s, $0, &plen) } }
                 if c < 0 { return }   // EAGAIN: no more pending connections
                 tune(c)
-                let ip = String(cString: inet_ntoa(peer.sin_addr))
+                let ip = ipv4String(peer.sin_addr)
                 onAccept(c, "\(ip):\(UInt16(bigEndian: peer.sin_port))")
             }
         }

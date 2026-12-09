@@ -76,6 +76,7 @@ static class Program
         if (args.Contains("--demo-shortcuts")) w.ShowShortcuts(bringForward: false);
         if (int.TryParse(Arg(args, "--demo-tour"), out var tourPage)) w.ShowTour(tourPage);   // screenshots of a tour card
         if (args.Contains("--demo-smart")) w.DemoSmart();
+        if (args.Contains("--demo-jump")) w.DemoJump();
         if (Arg(args, "--demo-search") is { } ds) w.DemoSearch(ds);
         if (args.Contains("--demo-transfers")) w.DemoTransfers(Path.Combine(Path.GetTempPath(), "lan-line-demo"));
         if (snapshot != null)

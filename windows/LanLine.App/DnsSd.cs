@@ -49,6 +49,7 @@ static class DnsSd
         readonly Complete _done;   // kept alive while Windows may call it
         GCHandle _self;
         bool _withdrawn;
+        int _pendingCallbacks;
 
         Advert() => _done = OnComplete;
 
@@ -69,16 +70,31 @@ static class DnsSd
             var req = new RegisterRequest { Version = 1, ServiceInstance = a._instance, Completion = Marshal.GetFunctionPointerForDelegate(a._done) };
             a._request = Marshal.AllocHGlobal(Marshal.SizeOf<RegisterRequest>());
             Marshal.StructureToPtr(req, a._request, false);
+            a._pendingCallbacks = 1;
             a._self = GCHandle.Alloc(a);   // Windows calls back later; the advert must outlive this method
             var rc = DnsServiceRegister(a._request, IntPtr.Zero);
-            if (rc != DNS_REQUEST_PENDING && rc != 0) { a._self.Free(); a.Free(); return null; }
+            if (rc == 0)
+            {
+                lock (a) { a._pendingCallbacks--; }
+                return a;
+            }
+            if (rc != DNS_REQUEST_PENDING)
+            {
+                a._pendingCallbacks = 0;
+                a.Free();
+                return null;
+            }
             return a;
         }
 
         void OnComplete(uint status, IntPtr context, IntPtr instance)
         {
             if (instance != IntPtr.Zero && instance != _instance) DnsServiceFreeInstance(instance);   // Windows' copy of the result
-            lock (this) { if (_withdrawn) Free(); }   // deregistration finished: now the memory can go
+            lock (this)
+            {
+                if (_pendingCallbacks > 0) _pendingCallbacks--;
+                if (_withdrawn && _pendingCallbacks == 0) Free();   // both register and deregister callbacks finished
+            }
         }
 
         public void Dispose()
@@ -87,7 +103,13 @@ static class DnsSd
             {
                 if (_withdrawn || _request == IntPtr.Zero) return;
                 _withdrawn = true;
-                if (DnsServiceDeRegister(_request, IntPtr.Zero) != DNS_REQUEST_PENDING) Free();   // no callback will come
+                _pendingCallbacks++;
+                var rc = DnsServiceDeRegister(_request, IntPtr.Zero);
+                if (rc != DNS_REQUEST_PENDING)
+                {
+                    _pendingCallbacks--;
+                    if (_pendingCallbacks == 0) Free();
+                }
             }
         }
 

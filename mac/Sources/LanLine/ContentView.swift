@@ -126,6 +126,16 @@ private struct FeedView: View {
     @ObservedObject var model: AppModel
     /// The floating message box's height: the last row rests above it, older rows pass under it.
     var bottomInset: CGFloat = 0
+    @State private var viewport: CGFloat = 0
+    @State private var feedEnd: CGFloat = 0
+    @State private var lastSeen: String?
+
+    private func updateJump(end: CGFloat? = nil) {
+        if let end { feedEnd = end }
+        let visible = viewport - bottomInset
+        model.setJumpAway(visible > 0 && JumpToBottom.shows(distance: Double(feedEnd - visible), visible: Double(visible)))
+    }
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
@@ -147,7 +157,15 @@ private struct FeedView: View {
                 }
                 .padding(.horizontal, 14)
                 .padding(.top, 14).padding(.bottom, 4)
+                .background(GeometryReader { g in   // where the feed ends, for "Jump to bottom" (beta.15; works on macOS 13), read in place
+                    Color.clear.onAppear { updateJump(end: g.frame(in: .named("feed")).maxY) }
+                        .onChange(of: g.frame(in: .named("feed")).maxY) { updateJump(end: $0) }
+                })
             }
+            .coordinateSpace(name: "feed")
+            .background(GeometryReader { g in
+                Color.clear.onAppear { viewport = g.size.height; updateJump() }.onChange(of: g.size.height) { viewport = $0; updateJump() }
+            })
             .bottomAnchored()
             .scrollIndicators(.automatic)
             .safeAreaInset(edge: .bottom, spacing: 0) { Color.clear.frame(height: bottomInset) }
@@ -160,9 +178,28 @@ private struct FeedView: View {
                 }
                 .padding(.bottom, bottomInset)   // centred in the part of the feed that shows
             }
-            .onChange(of: model.rows.count) { _ in
-                if let last = model.rows.last?.id { withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(last, anchor: .bottom) } }
+            .onAppear { lastSeen = model.rows.last?.id }
+            .onChange(of: model.rows.last?.id) { _ in
+                guard let last = model.rows.last else { lastSeen = nil; return }
+                let fresh = Set(JumpToBottom.newRows(model.rows.map(\.id), after: lastSeen))
+                lastSeen = last.id
+                // scrolled up: received items are counted, not scrolled to (several can land in one update)
+                let a = JumpToBottom.arrivals(away: model.jumpAway, incoming: model.rows.filter { fresh.contains($0.id) }.map { $0.item?.incoming })
+                if a.scroll { withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(last.id, anchor: .bottom) } }
+                model.jumpNew += a.count
             }
+            .onChange(of: model.jumpTick) { _ in   // the button or ⌘↓: to the newest messages
+                guard let last = model.visibleRows.last?.id else { return }
+                if reduceMotion { proxy.scrollTo(last, anchor: .bottom) } else { withAnimation(.easeOut(duration: 0.3)) { proxy.scrollTo(last, anchor: .bottom) } }
+            }
+            .overlay(alignment: .bottom) {
+                if model.jumpAway {
+                    JumpButton(label: JumpToBottom.label(newCount: model.jumpNew)) { model.jumpTick += 1 }
+                        .padding(.bottom, bottomInset + 6)
+                        .transition(.opacity.combined(with: .offset(y: 6)))
+                }
+            }
+            .animation(.easeOut(duration: 0.18), value: model.jumpAway)
             .onChange(of: bottomInset) { _ in   // the message box grew (a second line, the "To:" chip, larger text): keep the newest row above it
                 if let last = model.rows.last?.id, !model.isFiltering { proxy.scrollTo(last, anchor: .bottom) }
             }
@@ -339,6 +376,29 @@ private struct BubbleBackground: View {
         RoundedRectangle(cornerRadius: 14, style: .continuous)
             .fill(incoming ? p.inFill : p.outFill)
             .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(incoming ? p.inStroke : p.outStroke, lineWidth: 1))
+    }
+}
+
+/// "Jump to bottom" (beta.15): a small pill above the message box while the feed is scrolled up.
+private struct JumpButton: View {
+    let label: String
+    let action: () -> Void
+    @Environment(\.colorScheme) private var scheme
+    var body: some View {
+        let p = Palette.of(scheme)
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Image(systemName: "arrow.down").font(.system(size: fs(10), weight: .semibold))
+                Text(label).font(.system(size: fs(11), weight: .medium)).monospacedDigit()
+            }
+            .foregroundStyle(p.text)
+            .padding(.horizontal, 11).padding(.vertical, 6)
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .chrome(Capsule(), interactive: true)
+        .help("Go to the newest messages (⌘↓)")
+        .accessibilityLabel(label == "Jump to bottom" ? "Jump to newest message" : label.replacingOccurrences(of: "Jump to bottom", with: "Jump to newest message"))
     }
 }
 

@@ -91,6 +91,7 @@ public static class KeyboardHelp
             ("Items", [
                 new(K("⌘F", "Ctrl+F"), "Search the history"),
                 new(K("⌘↑", "Ctrl+↑"), "From the message box: select the newest item"),
+                new(K("⌘↓", "Ctrl+End"), "Jump to the bottom of the feed (the newest messages)"),
                 new("↑ ↓", "Select the item above or below"),
                 new("Space", "Preview the selected file"),
                 new(K("Return", "Enter"), "Open the selected file"),

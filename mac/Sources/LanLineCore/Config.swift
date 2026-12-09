@@ -1,5 +1,6 @@
 import Foundation
 import CryptoKit
+import Darwin
 
 public struct LanLineConfig: Codable, Sendable, Equatable {
     public var port: UInt16
@@ -31,13 +32,11 @@ public struct LanLineConfig: Codable, Sendable, Equatable {
         try JSONDecoder().decode(LanLineConfig.self, from: Data(contentsOf: url))
     }
 
-    /// Write atomically, readable by this user only (the token is a secret).
+    /// Write atomically with 0600 from creation (the token is a secret).
     public func save(to url: URL = defaultURL) throws {
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         let enc = JSONEncoder()
         enc.outputFormatting = [.prettyPrinted, .sortedKeys]
-        try enc.encode(self).write(to: url, options: [.atomic])
-        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        try SecretFile.write(try enc.encode(self), to: url)
     }
 
     public static var downloadsDir: URL {
@@ -87,5 +86,42 @@ public enum Hashing {
         var hasher = SHA256()
         while let chunk = try h.read(upToCount: 1 << 20), !chunk.isEmpty { hasher.update(data: chunk) }
         return Data(hasher.finalize()).hex
+    }
+}
+
+/// Files that hold pairing secrets: written to a temporary file that is owner-only (0600) from the moment it exists,
+/// then renamed over the old one, so the secret is never readable by others, not even briefly.
+enum SecretFile {
+    static func write(_ data: Data, to url: URL) throws {
+        let dir = url.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let tmp = dir.appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString.prefix(8)).tmp")
+        let fd = Darwin.open(tmp.path, O_WRONLY | O_CREAT | O_EXCL, S_IRUSR | S_IWUSR)
+        guard fd >= 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+        var closed = false
+        do {
+            try data.withUnsafeBytes { raw in
+                guard let base = raw.baseAddress else { return }
+                var written = 0
+                while written < raw.count {
+                    let n = Darwin.write(fd, base + written, raw.count - written)
+                    if n < 0 {
+                        if errno == EINTR { continue }
+                        throw POSIXError(.init(rawValue: errno) ?? .EIO)
+                    }
+                    written += n
+                }
+            }
+            _ = Darwin.fsync(fd)
+            Darwin.close(fd)
+            closed = true
+            if Darwin.rename(tmp.path, url.path) != 0 {
+                throw POSIXError(.init(rawValue: errno) ?? .EIO)
+            }
+        } catch {
+            if !closed { Darwin.close(fd) }
+            try? FileManager.default.removeItem(at: tmp)
+            throw error
+        }
     }
 }

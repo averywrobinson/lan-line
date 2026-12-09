@@ -6,6 +6,16 @@ import XCTest
 final class OutboxTests: XCTestCase {
     let ab = Secrets.newToken(), ac = Secrets.newToken()
 
+    /// beta.15: the 500-item trim only drops what nothing can happen to any more; "sent" still waits for the ack.
+    func testTrimKeepsItemsWaitingForAnAnswer() {
+        XCTAssertFalse(Hub.finished(.waiting))
+        XCTAssertFalse(Hub.finished(.sending(0.5)))
+        XCTAssertFalse(Hub.finished(.sent), "sent, waiting for the ack")
+        XCTAssertTrue(Hub.finished(.delivered))
+        XCTAssertTrue(Hub.finished(.cancelled))
+        XCTAssertTrue(Hub.finished(.failed("x")))
+    }
+
     private func sender(_ outbox: URL, partners: [Partner]) async -> (Hub, HubRecorder) {
         let r = HubRecorder()
         var c = hubConfig("A", device: "device-aaaa")

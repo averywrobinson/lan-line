@@ -260,6 +260,7 @@ sealed partial class MainWindow
 
     void OnWindowKey(object sender, KeyEventArgs e)
     {
+        if (e.Key == Key.End && Keyboard.Modifiers == ModifierKeys.Control) { JumpToEnd(); if (!_input.IsKeyboardFocusWithin) e.Handled = true; return; }   // beta.15; in the box the caret goes to the end too
         if (FeedKey(e)) { e.Handled = true; return; }   // shortcuts and the feed by keyboard (beta.10)
         if (e.Key == Key.P && Keyboard.Modifiers == ModifierKeys.Control) { _pinned = !_pinned; ApplyPin(); e.Handled = true; }
     }

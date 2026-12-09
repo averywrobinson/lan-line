@@ -59,6 +59,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         else if options.flag("--demo-smart") { Demo.smart(model) }
         else if options.flag("--demo-long") { Demo.long(model) }
         else if options.flag("--demo-trouble") { Demo.trouble(model) }
+        else if options.flag("--demo-jump") { Demo.jump(model) }
         else if options.flag("--demo") { Demo.fill(model, empty: options.flag("--empty")) } else { boot(); model.animateArrivals = true }
         if let id = options.value("--demo-select") { model.selectedID = id }
         if let q = options.value("--demo-search") {   // screenshots: "QUERY" or "QUERY|filter"
@@ -893,6 +894,12 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         model.searchOpen = true   // ⌘F: the history search bar
     }
 
+    /// ⌘↓ (beta.15): the feed goes to the newest messages, like the "Jump to bottom" button.
+    @objc func jumpToBottom() {
+        model.jumpTick += 1
+        if let tv = panel.firstResponder as? NSTextView { tv.moveToEndOfDocument(nil) }   // the menu takes ⌘↓ from the message box: do its part too
+    }
+
     @objc func focusComposer() {
         model.selectedID = nil
         if let tv = panel.contentView.flatMap({ Self.findInput(in: $0) }) { panel.makeFirstResponder(tv) }
@@ -1093,6 +1100,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         go.addItem(withTitle: "Message Box", action: #selector(focusComposer), keyEquivalent: "l")
         let newest = NSMenuItem(title: "Newest Item", action: #selector(selectNewestFromMenu), keyEquivalent: String(UnicodeScalar(NSUpArrowFunctionKey)!))
         go.addItem(newest)
+        go.addItem(withTitle: "Jump to Bottom", action: #selector(jumpToBottom), keyEquivalent: String(UnicodeScalar(NSDownArrowFunctionKey)!))   // ⌘↓ (beta.15)
         goItem.submenu = go
         let winItem = NSMenuItem(); main.addItem(winItem)
         let win = NSMenu(title: "Window")

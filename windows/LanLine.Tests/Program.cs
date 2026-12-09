@@ -35,7 +35,7 @@ var tests = new List<(string Name, Func<Task> Body)>
     ("new peer replaces old", T.NewPeerReplaces), ("outbox: waiting items survive a restart, in order", T.OutboxRestart),
     ("outbox: everyone keeps only those still waiting", T.OutboxEveryone), ("outbox: a file gone since fails, not sent", T.OutboxGone),
     ("outbox: forgetting a partner drops what it was owed", T.OutboxForget), ("outbox: a replaced session keeps the queue", T.OutboxReplaced),
-    ("outbox: sweep keeps what the outbox needs", T.OutboxSweep), ("outbox: fast answers are never lost", T.OutboxFastAnswers), ("outbox: an unanswered item isn't saved or sent again", T.OutboxUnanswered), ("outbox: re-pairing keeps what was owed", T.OutboxRePair), ("send-only peer: queue waits for the app", T.SendOnlyPeer), ("pair codes", T.PairCodes),
+    ("outbox: sweep keeps what the outbox needs", T.OutboxSweep), ("outbox: fast answers are never lost", T.OutboxFastAnswers), ("outbox: an unanswered item isn't saved or sent again", T.OutboxUnanswered), ("outbox: re-pairing keeps what was owed", T.OutboxRePair), ("outbox: trimming keeps items still waiting for an answer", T.OutboxFinished), ("send-only peer: queue waits for the app", T.SendOnlyPeer), ("pair codes", T.PairCodes),
     ("discovery reply round trip", T.DiscoveryReply), ("discovery over loopback", T.DiscoveryLoopback),
     ("config save round trip", T.ConfigSave), ("not enough disk space", T.DiskSpace), ("pairing code swapped for long secret", T.Rekey), ("storage cleanup rules", T.StorageRules), ("listener addresses reach dialer", T.PeerAddrs),
     ("v2 shared test vectors", T.CryptoVectors), ("v2 handshake refusals", T.HandshakeRefusals),
@@ -60,6 +60,7 @@ var tests = new List<(string Name, Func<Task> Body)>
     ("pasted text: when it becomes a card", T.PastedWhen), ("pasted text: summary and label", T.PastedSummary), ("pasted text: code is monospaced", T.PastedCode),
     ("doctor: dial outcomes", T.DoctorClassify), ("doctor: quiet, offline, permission, public", T.DoctorFirst), ("doctor: seen, refused, other network", T.DoctorPartner),
     ("doctor: vpn, unreachable, key, oldest", T.DoctorRest), ("doctor: watch tracks outages", T.DoctorWatch),
+    ("jump to bottom: when it shows", T.JumpShows), ("jump to bottom: label and arrivals", T.JumpArrivals),
     ("stage: args checked", T.StageArgs), ("stage: pipe hands paths over", T.StagePipe), ("glass opacity setting", T.GlassOpacity), ("keep running when closed setting", T.KeepRunning), ("arrival notices", T.ArrivalNotices), ("notice links and pipe", T.NoticeLinks), ("unread badge and sign-in value", T.UnreadAndSignIn), ("preview kinds and paging", T.PreviewKinds), ("transfer rate", T.TransferRates), ("progress and cancel: incoming progress", T.IncomingProgress), ("progress and cancel: small file no card", T.SmallFileNoCard), ("progress and cancel: sender cancels", T.SenderCancels), ("progress and cancel: sender cancels, old receiver", T.SenderCancelsOldReceiver), ("progress and cancel: receiver cancels", T.ReceiverCancels), ("progress and cancel: queued item", T.CancelQueued), ("progress and cancel: folder either side", T.FolderCancel), ("shortcuts", T.Shortcuts), ("sounds", T.Sounds), ("arrival sounds", T.ArrivalSounds), ("history and search", T.HistoryAndSearch), ("beta.10 sorts after beta.9", T.TwoDigitBeta), ("clipboard sharing: rules", T.ClipRulesTest), ("clipboard sharing: round trip, never queued", T.ClipRoundTrip), ("clipboard sharing: old partner", T.ClipOldPartner), ("clipboard sharing: during a file", T.ClipMidFile), ("receive options", T.ReceiveOptionsTest), ("receive options: session switches folder", T.SessionSwitchesFolder), ("resume: from where it stopped", T.ResumeWhereStopped), ("resume: older receiver starts over", T.ResumeOldReceiver), ("resume: older sender starts over", T.ResumeOldSender), ("resume: damaged partial caught", T.ResumeDamaged), ("smart items", T.SmartItems), ("pair link", T.PairLinkTest), ("link launch reads no other flags", T.LinkLaunchArgs), ("a big first message from a stranger is dropped", T.BigFirstMessage),
     ("review: folder cancelled between files starts one next item", T.ReviewFolderCancelGap), ("review: finishes where it started", T.ReviewFinishesWhereStarted),
     ("review: resume refused without room", T.ReviewResumeNoRoom), ("review: orphan parts swept", T.ReviewOrphans),
@@ -679,6 +680,18 @@ static class T
         H.Eq(1, sr.Received.Count, "once");
         H.Eq(Hashing.Sha256File(url), Hashing.Sha256File(sr.Received[0].Path!), "sha");
         H.Eq(0, H.Parts(srv.Config.DownloadDir).Length, "no part files");
+    }
+
+    /// <summary>beta.15: the 500-item trim only drops what nothing can happen to any more; "sent" still waits for the ack.</summary>
+    public static Task OutboxFinished()
+    {
+        H.True(!Hub.Finished(ItemState.Waiting), "waiting is not finished");
+        H.True(!Hub.Finished(new ItemState(ItemStateKind.Sending, 0.5)), "sending is not finished");
+        H.True(!Hub.Finished(ItemState.Sent), "sent, waiting for the ack, is not finished");
+        H.True(Hub.Finished(ItemState.Delivered), "delivered is finished");
+        H.True(Hub.Finished(ItemState.CancelledState), "cancelled is finished");
+        H.True(Hub.Finished(new ItemState(ItemStateKind.Failed, Error: "x")), "failed is finished");
+        return Task.CompletedTask;
     }
 
     public static Task PairCodes()
@@ -2163,6 +2176,27 @@ static class T
         finally { a.Stop(); main.Dispose(); }
     }
 
+    // ---------- beta.15: the "Jump to bottom" button; same cases as JumpToBottomTests.swift
+
+    public static Task JumpShows()
+    {
+        H.True(!JumpToBottom.Shows(0, 600) && !JumpToBottom.Shows(300, 600) && JumpToBottom.Shows(301, 600), "half the feed");
+        H.True(!JumpToBottom.Shows(150, 240) && JumpToBottom.Shows(201, 240), "at least 200 points");
+        return Task.CompletedTask;
+    }
+
+    public static Task JumpArrivals()
+    {
+        H.Eq("Jump to bottom", JumpToBottom.Label(0), "label");
+        H.Eq("Jump to bottom · 3 new", JumpToBottom.Label(3), "count");
+        H.Eq(JumpToBottom.Arrival.Scroll, JumpToBottom.OnArrival(false, true), "at the bottom");
+        H.Eq(JumpToBottom.Arrival.Scroll, JumpToBottom.OnArrival(false, null), "a note at the bottom");
+        H.Eq(JumpToBottom.Arrival.Scroll, JumpToBottom.OnArrival(true, false), "your own send");
+        H.Eq(JumpToBottom.Arrival.Count, JumpToBottom.OnArrival(true, true), "received while away");
+        H.Eq(JumpToBottom.Arrival.Stay, JumpToBottom.OnArrival(true, null), "a note while away");
+        return Task.CompletedTask;
+    }
+
     // ---------- beta.14: the connection-trouble alert; same cases as ConnectionDoctorTests.swift
 
     static readonly ConnectionDoctor.Interface DWifi = new("en0", "192.168.1.20", 24), DTail = new("utun4", "100.101.102.103", 32);
@@ -2807,7 +2841,7 @@ static class T
         H.Eq("Anywhere|Sending|Items|Window", string.Join("|", mac.Select(x => x.Section)), "sections");
         H.True(mac.Select(x => x.Rows.Count).SequenceEqual(win.Select(x => x.Rows.Count)), "same list on both");
         H.True(mac[0].Rows[0].Keys == "⌃⌥L" && win[0].Rows[0].Keys == "Ctrl+Alt+L" && mac[0].Rows[1].Keys == "Off (Settings)", "anywhere rows");
-        H.Eq(19, mac.Sum(x => x.Rows.Count), "row count");
+        H.Eq(20, mac.Sum(x => x.Rows.Count), "row count");
         return Task.CompletedTask;
     }
 

@@ -154,6 +154,7 @@ public final class Hub: @unchecked Sendable {
     /// connection swaps the code for a long-term secret (`.rekeyed`).
     public func add(_ p: Partner, pairing: Bool) {
         let old: Session? = queue.sync {
+            tags.removeValue(forKey: p.id)?.live = false
             let o = sessions.removeValue(forKey: p.id)
             dropRoutes(p.id)   // the old Session's last events (stopping resets "sent" to "waiting") mustn't count
             partners[p.id] = p
@@ -376,6 +377,29 @@ public final class Hub: @unchecked Sendable {
 
     /// Still owed: queued or partly sent. Fully written ("sent", waiting for the ack) counts as delivered here, so a
     /// restart never sends a second copy of something the other side may already have.
+    private static let maxTrackedItems = 500
+
+    /// Nothing more can happen to it for this partner: delivered, failed or cancelled. "Sent" still waits for the
+    /// partner's ack, so it isn't finished (beta.15: otherwise trimming could drop it and lose its delivered tick).
+    static func finished(_ s: ItemState) -> Bool {
+        switch s { case .waiting, .sending, .sent: return false; default: return true }
+    }
+
+    private func pruneTerminalItems() {
+        guard items.count > Hub.maxTrackedItems else { return }
+        let keepReleased = Set(released.values.flatMap(\.items))
+        let terminal = items.compactMap { id, h -> String? in
+            guard !keepReleased.contains(id),
+                  h.to.allSatisfy({ h.states[$0].map(Self.finished) ?? true }) else { return nil }
+            return id
+        }.sorted { (queuedAt[$0] ?? .distantPast) < (queuedAt[$1] ?? .distantPast) }
+        let dropCount = min(terminal.count, items.count - Hub.maxTrackedItems)
+        guard dropCount > 0 else { return }
+        let drop = Set(terminal.prefix(dropCount))
+        for id in drop { items[id] = nil; queuedAt[id] = nil; scans[id] = nil }
+        for (sid, r) in routes where drop.contains(r.hub) { routes[sid] = nil }
+    }
+
     private static func owed(_ s: ItemState) -> Bool {
         switch s { case .waiting, .sending: return true; default: return false }
     }
@@ -573,6 +597,7 @@ public final class Hub: @unchecked Sendable {
             h.states[r.partner] = item.state
             items[r.hub] = h
             if was != Self.owed(item.state) { scheduleSave() }   // not on every progress tick
+            if !Self.owed(item.state) { pruneTerminalItems() }
             handler(.outgoing(h))
         case .receiveFailed(let n, let r, let item): handler(.receiveFailed(partner: id, name: n, reason: r, id: item))
         case .error(let m): handler(.error(m))
@@ -665,6 +690,7 @@ public final class Hub: @unchecked Sendable {
             var q = p
             q.hosts = [hit.host] + p.hosts.filter { $0 != hit.host }
             partners[p.id] = q
+            tags.removeValue(forKey: p.id)?.live = false
             let old = sessions.removeValue(forKey: p.id)
             dropRoutes(p.id)
             handler(.peerAddresses(partner: p.id, q.hosts))

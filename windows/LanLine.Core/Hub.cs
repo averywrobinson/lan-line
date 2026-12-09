@@ -154,6 +154,7 @@ public sealed class Hub : IDisposable
     {
         var old = _q.Sync(() =>
         {
+            if (_tags.Remove(p.Id, out var oldTag)) oldTag.Live = false;
             _sessions.Remove(p.Id, out var o);
             DropRoutes(p.Id);   // the old Session's last events (stopping resets "sent" to "waiting") mustn't count
             _partners[p.Id] = p;
@@ -373,6 +374,27 @@ public sealed class Hub : IDisposable
     }
 
     /// <summary>On the queue: write the items still owed to someone, if that changed.</summary>
+    const int MaxTrackedItems = 500;
+
+    /// <summary>Nothing more can happen to it for this partner: delivered, failed or cancelled. "Sent" still waits for the
+    /// partner's ack, so it isn't finished (beta.15: otherwise trimming could drop it and lose its delivered tick).</summary>
+    internal static bool Finished(ItemState s) => s.Kind is not (ItemStateKind.Waiting or ItemStateKind.Sending or ItemStateKind.Sent);
+
+    void PruneTerminalItems()
+    {
+        if (_items.Count <= MaxTrackedItems) return;
+        var releasedIds = _released.Values.SelectMany(r => r.Items).ToHashSet();
+        var terminal = _items
+            .Where(kv => !releasedIds.Contains(kv.Key) && kv.Value.To.All(t => !kv.Value.States.TryGetValue(t, out var st) || Finished(st)))
+            .OrderBy(kv => _queuedAt.GetValueOrDefault(kv.Key))
+            .Take(_items.Count - MaxTrackedItems)
+            .Select(kv => kv.Key)
+            .ToHashSet();
+        if (terminal.Count == 0) return;
+        foreach (var id in terminal) { _items.Remove(id); _queuedAt.Remove(id); _scans.Remove(id); }
+        foreach (var sid in _routes.Where(r => terminal.Contains(r.Value.Hub)).Select(r => r.Key).ToList()) _routes.Remove(sid);
+    }
+
     void SaveOutbox()
     {
         if (Config.OutboxPath is not { } path) return;
@@ -498,6 +520,7 @@ public sealed class Hub : IDisposable
                 var st = new Dictionary<string, ItemState>(h.States) { [r2.Partner] = o.Item.State };
                 _items[r2.Hub] = h = h with { States = st };
                 if (was != Outbox.Owed(o.Item.State)) ScheduleSave();   // not on every progress tick
+                if (!Outbox.Owed(o.Item.State)) PruneTerminalItems();
                 _handler(new HubEvent.Outgoing(h));
                 break;
             case SessionEvent.ReceiveFailed f: _handler(new HubEvent.ReceiveFailed(id, f.Name, f.Reason, f.Id)); break;
@@ -562,6 +585,7 @@ public sealed class Hub : IDisposable
             {
                 if (_stopped || _up.Contains(p.Id) || !_partners.ContainsKey(p.Id)) return null;
                 _partners[p.Id] = q;
+                if (_tags.Remove(p.Id, out var oldTag)) oldTag.Live = false;
                 _sessions.Remove(p.Id, out var o);
                 DropRoutes(p.Id);
                 _handler(new HubEvent.PeerAddresses(p.Id, q.Hosts));

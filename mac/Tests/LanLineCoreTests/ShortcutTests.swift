@@ -55,6 +55,6 @@ final class ShortcutTests: XCTestCase {
         XCTAssertEqual(mac.map(\.rows.count), win.map(\.rows.count), "the same list on both")
         XCTAssertEqual(mac[0].rows[0].keys, "⌃⌥L"); XCTAssertEqual(win[0].rows[0].keys, "Ctrl+Alt+L")
         XCTAssertEqual(mac[0].rows[1].keys, "Off (Settings)")
-        XCTAssertEqual(mac.flatMap(\.rows).count, 19)
+        XCTAssertEqual(mac.flatMap(\.rows).count, 20)
     }
 }

@@ -69,7 +69,7 @@ public enum Discovery {
                 let n = withUnsafeMutablePointer(to: &from) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
                     recvfrom(s, &buf, buf.count, 0, $0, &flen) } }
                 if n <= 0 { return }
-                let host = String(cString: inet_ntoa(from.sin_addr))
+                let host = ipv4String(from.sin_addr)
                 if let p = parse(Data(buf[0..<n]), from: host), !box.peers.contains(p) { box.peers.append(p) }
             }
         }
@@ -101,11 +101,11 @@ public enum Discovery {
             let i = p.pointee
             guard let sa = i.ifa_addr, sa.pointee.sa_family == sa_family_t(AF_INET),
                   i.ifa_flags & UInt32(IFF_UP) != 0, i.ifa_flags & UInt32(IFF_LOOPBACK) == 0 else { continue }
-            let addr = sa.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { String(cString: inet_ntoa($0.pointee.sin_addr)) }
+            let addr = sa.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { ipv4String($0.pointee.sin_addr) }
             if addr.hasPrefix("169.254.") { continue }
             var bcast: String?
             if i.ifa_flags & UInt32(IFF_BROADCAST) != 0, let b = i.ifa_dstaddr {
-                bcast = b.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { String(cString: inet_ntoa($0.pointee.sin_addr)) }
+                bcast = b.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { ipv4String($0.pointee.sin_addr) }
             }
             if !out.contains(where: { $0.addr == addr }) { out.append(Interface(addr: addr, broadcast: bcast)) }
         }

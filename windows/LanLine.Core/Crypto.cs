@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Security.Cryptography;
 using System.Text;
@@ -88,16 +89,17 @@ public static class LL2
 }
 
 /// <summary>The dialer's half of the handshake: make the hello, then check the listener's hello_ok.</summary>
-public sealed class DialerHandshake
+public sealed class DialerHandshake : IDisposable
 {
     readonly ECDiffieHellman _priv;
+    readonly bool _ownsPriv;
     readonly byte[] _t1;
     readonly string _secret;
     public Frame Hello { get; }
 
     public DialerHandshake(string secret, string name, ECDiffieHellman? priv = null, byte[]? nonce = null)
     {
-        _priv = priv ?? LL2.NewKey();
+        _ownsPriv = priv == null; _priv = priv ?? LL2.NewKey();
         _secret = secret;
         nonce ??= RandomNumberGenerator.GetBytes(32);
         var epk = LL2.Epk(_priv);
@@ -119,6 +121,8 @@ public sealed class DialerHandshake
         var (d2l, l2d) = LL2.SessionKeys(z, _secret, t2);
         return new SecureChannel(d2l, l2d);
     }
+
+    public void Dispose() { if (_ownsPriv) _priv.Dispose(); }
 }
 
 /// <summary>The listener's half: check a hello against the secrets it accepts and answer it.</summary>
@@ -136,19 +140,24 @@ public static class ListenerHandshake
         for (var i = 0; i < secrets.Count; i++)
             if (LL2.Verify(LL2.MacKey(secrets[i]), t1, m) && idx < 0) idx = i;
         if (idx < 0) return null;
-        priv ??= LL2.NewKey();
-        if (LL2.Z(priv, e) is not { } z) return null;
-        nonce ??= RandomNumberGenerator.GetBytes(32);
-        var secret = secrets[idx];
-        var epk = LL2.Epk(priv);
-        var t2 = LL2.T2(t1, name, nonce, epk);
-        var ok = new Frame
+        var ownsPriv = priv == null;
+        try
         {
-            Type = "hello_ok", V = LL2.Version, Name = name, Nonce = Convert.ToBase64String(nonce),
-            Epk = Convert.ToBase64String(epk), Mac = Convert.ToBase64String(LL2.Mac(LL2.MacKey(secret), t2)),
-        };
-        var (d2l, l2d) = LL2.SessionKeys(z, secret, t2);
-        return new Answer(ok, new SecureChannel(l2d, d2l), idx);
+            priv ??= LL2.NewKey();
+            if (LL2.Z(priv, e) is not { } z) return null;
+            nonce ??= RandomNumberGenerator.GetBytes(32);
+            var secret = secrets[idx];
+            var epk = LL2.Epk(priv);
+            var t2 = LL2.T2(t1, name, nonce, epk);
+            var ok = new Frame
+            {
+                Type = "hello_ok", V = LL2.Version, Name = name, Nonce = Convert.ToBase64String(nonce),
+                Epk = Convert.ToBase64String(epk), Mac = Convert.ToBase64String(LL2.Mac(LL2.MacKey(secret), t2)),
+            };
+            var (d2l, l2d) = LL2.SessionKeys(z, secret, t2);
+            return new Answer(ok, new SecureChannel(l2d, d2l), idx);
+        }
+        finally { if (ownsPriv) priv?.Dispose(); }
     }
 }
 
@@ -163,11 +172,10 @@ public sealed class SecureChannel : IDisposable
 
     public SecureChannel(byte[] sendKey, byte[] recvKey) { _send = new AesGcm(sendKey, 16); _recv = new AesGcm(recvKey, 16); }
 
-    static byte[] Nonce(ulong n)
+    static void WriteNonce(Span<byte> b, ulong n)
     {
-        var b = new byte[12];
-        BinaryPrimitives.WriteUInt64BigEndian(b.AsSpan(4), n);
-        return b;
+        b[..4].Clear();
+        BinaryPrimitives.WriteUInt64BigEndian(b[4..], n);
     }
 
     /// <summary>ciphertext ‖ 16-byte tag. null once the counter limit is reached (the link must reconnect).</summary>
@@ -178,7 +186,9 @@ public sealed class SecureChannel : IDisposable
         pt[0] = (byte)kind;
         payload.CopyTo(pt.AsSpan(1));
         var o = new byte[pt.Length + 16];
-        _send.Encrypt(Nonce(_sent), pt, o.AsSpan(0, pt.Length), o.AsSpan(pt.Length));
+        Span<byte> nonce = stackalloc byte[12];
+        WriteNonce(nonce, _sent);
+        _send.Encrypt(nonce, pt, o.AsSpan(0, pt.Length), o.AsSpan(pt.Length));
         _sent++;
         return o;
     }
@@ -188,11 +198,66 @@ public sealed class SecureChannel : IDisposable
     {
         if (_received >= Limit || d.Length < 17) return null;
         var pt = new byte[d.Length - 16];
-        try { _recv.Decrypt(Nonce(_received), d.AsSpan(0, pt.Length), d.AsSpan(pt.Length), pt); }
+        Span<byte> nonce = stackalloc byte[12];
+        WriteNonce(nonce, _received);
+        try { _recv.Decrypt(nonce, d.AsSpan(0, pt.Length), d.AsSpan(pt.Length), pt); }
         catch (CryptographicException) { return null; }
         if (pt[0] is not (1 or 2)) return null;
         _received++;
         return ((ChannelKind)pt[0], pt[1..]);
+    }
+
+    internal (byte[] Buffer, int Length)? SealPooled(ChannelKind kind, ReadOnlySpan<byte> payload)
+    {
+        if (_sent >= Limit) return null;
+        var ptLen = payload.Length + 1;
+        var pt = ArrayPool<byte>.Shared.Rent(ptLen);
+        var outLen = ptLen + 16;
+        var o = ArrayPool<byte>.Shared.Rent(outLen);
+        try
+        {
+            pt[0] = (byte)kind;
+            payload.CopyTo(pt.AsSpan(1));
+            Span<byte> nonce = stackalloc byte[12];
+            WriteNonce(nonce, _sent);
+            _send.Encrypt(nonce, pt.AsSpan(0, ptLen), o.AsSpan(0, ptLen), o.AsSpan(ptLen, 16));
+            _sent++;
+            return (o, outLen);
+        }
+        catch
+        {
+            ArrayPool<byte>.Shared.Return(o);
+            throw;
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(pt);
+        }
+    }
+
+    internal (ChannelKind Kind, byte[] Buffer, int Offset, int Length)? OpenPooled(ReadOnlySpan<byte> d)
+    {
+        if (_received >= Limit || d.Length < 17) return null;
+        var ptLen = d.Length - 16;
+        var pt = ArrayPool<byte>.Shared.Rent(ptLen);
+        try
+        {
+            Span<byte> nonce = stackalloc byte[12];
+            WriteNonce(nonce, _received);
+            _recv.Decrypt(nonce, d[..ptLen], d[ptLen..], pt.AsSpan(0, ptLen));
+        }
+        catch (CryptographicException)
+        {
+            ArrayPool<byte>.Shared.Return(pt);
+            return null;
+        }
+        if (pt[0] is not (1 or 2))
+        {
+            ArrayPool<byte>.Shared.Return(pt);
+            return null;
+        }
+        _received++;
+        return ((ChannelKind)pt[0], pt, 1, ptLen - 1);
     }
 
     public void Dispose() { _send.Dispose(); _recv.Dispose(); }

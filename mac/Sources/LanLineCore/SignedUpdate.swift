@@ -95,6 +95,71 @@ public enum SignedUpdate {
         return verify(data, current: own, platform: platform, key: key)
     }
 
+    private final class DownloadBridge: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
+        let expectedSize: Int64
+        let allowLocalHTTP: Bool
+        let dest: URL
+        let progress: @Sendable (Double) -> Void
+        private let lock = NSLock()
+        private var cont: CheckedContinuation<Result<URL, UpdateError>, Never>?
+        private var finished = false
+
+        init(expectedSize: Int64, allowLocalHTTP: Bool, dest: URL, progress: @escaping @Sendable (Double) -> Void) {
+            self.expectedSize = expectedSize; self.allowLocalHTTP = allowLocalHTTP; self.dest = dest; self.progress = progress
+        }
+
+        func start(_ task: URLSessionDownloadTask) async -> Result<URL, UpdateError> {
+            await withCheckedContinuation { c in
+                lock.lock(); cont = c; lock.unlock()
+                task.resume()
+            }
+        }
+
+        private func finish(_ r: Result<URL, UpdateError>) {
+            lock.lock()
+            guard !finished else { lock.unlock(); return }
+            finished = true
+            let c = cont; cont = nil
+            lock.unlock()
+            c?.resume(returning: r)
+        }
+
+        func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64,
+                        totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
+            if totalBytesWritten > expectedSize {
+                downloadTask.cancel()
+                finish(.failure(.mismatch))
+                return
+            }
+            progress(Double(totalBytesWritten) / Double(max(expectedSize, 1)))
+        }
+
+        func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
+            guard let http = downloadTask.response as? HTTPURLResponse, http.statusCode == 200 else {
+                finish(.failure(.download("the server said no"))); return
+            }
+            if let scheme = http.url?.scheme?.lowercased(), scheme != "https", !allowLocalHTTP {
+                finish(.failure(.download("it was redirected off HTTPS"))); return
+            }
+            let fm = FileManager.default
+            let tmp = dest.appendingPathExtension("part")
+            try? fm.removeItem(at: tmp)
+            do {
+                try fm.moveItem(at: location, to: tmp)
+                try? fm.removeItem(at: dest)
+                try fm.moveItem(at: tmp, to: dest)
+                finish(.success(dest))
+            } catch {
+                try? fm.removeItem(at: tmp)
+                finish(.failure(.download(error.localizedDescription)))
+            }
+        }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+            if let error { finish(.failure(.download(error.localizedDescription))) }
+        }
+    }
+
     /// Download the offer's file into `dir` and check it. Returns the file, or a reason it can't be used.
     public static func download(_ o: Offer, current: String, into dir: URL,
                                 progress: @escaping @Sendable (Double) -> Void = { _ in }) async -> Result<URL, UpdateError> {
@@ -107,33 +172,14 @@ public enum SignedUpdate {
         req.httpShouldHandleCookies = false
         let cfg = URLSessionConfiguration.ephemeral
         cfg.httpCookieStorage = nil; cfg.urlCache = nil
-        let session = URLSession(configuration: cfg)
+        let bridge = DownloadBridge(expectedSize: o.asset.size, allowLocalHTTP: o.asset.url.hasPrefix("http://127.0.0.1"), dest: dest, progress: progress)
+        let session = URLSession(configuration: cfg, delegate: bridge, delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
-        do {
-            let (bytes, resp) = try await session.bytes(for: req)
-            guard (resp as? HTTPURLResponse)?.statusCode == 200 else { return .failure(.download("the server said no")) }
-            let tmp = dest.appendingPathExtension("part")
-            FileManager.default.createFile(atPath: tmp.path, contents: nil)
-            let h = try FileHandle(forWritingTo: tmp)
-            var buf = Data(); buf.reserveCapacity(1 << 20)
-            var got: Int64 = 0
-            for try await b in bytes {
-                buf.append(b)
-                if buf.count >= 1 << 20 {
-                    try h.write(contentsOf: buf); got += Int64(buf.count); buf.removeAll(keepingCapacity: true)
-                    if got > o.asset.size { try? h.close(); try? FileManager.default.removeItem(at: tmp); return .failure(.mismatch) }
-                    progress(Double(got) / Double(o.asset.size))
-                }
-            }
-            try h.write(contentsOf: buf); try h.close()
-            try? FileManager.default.removeItem(at: dest)
-            try FileManager.default.moveItem(at: tmp, to: dest)
-        } catch {
-            return .failure(.download(error.localizedDescription))
-        }
-        guard matches(dest, o.asset) else { try? FileManager.default.removeItem(at: dest); return .failure(.mismatch) }
+        let res = await bridge.start(session.downloadTask(with: req))
+        guard case .success(let file) = res else { return res }
+        guard matches(file, o.asset) else { try? FileManager.default.removeItem(at: file); return .failure(.mismatch) }
         progress(1)
-        return .success(dest)
+        return .success(file)
     }
 
     static func get(_ url: URL, current: String, limit: Int) async -> Data? {
