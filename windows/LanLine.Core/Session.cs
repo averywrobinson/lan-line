@@ -35,7 +35,7 @@ public sealed class SessionConfig
     /// to it, so the short on-screen code is never the long-term secret. The code stays accepted until restart.</summary>
     public bool RekeyOnPair { get; init; }
     /// <summary>Listener: addresses to tell an authenticated dialer about (its fallbacks).</summary>
-    public string[] Advertise { get; init; } = [];
+    public string[] Advertise { get; set; } = [];
     /// <summary>What this side tells its peer it can do (PROTOCOL.md "Capabilities"). Tests set [] to act like beta.5.</summary>
     public string[] Caps { get; init; } = ["sha_end", "folders", "multi", "cancel", "clip", "resume"];
     /// <summary>How long a half-received file is kept for the sender to resume ("resume" cap, beta.10).</summary>
@@ -282,6 +282,14 @@ public sealed class Session : IDisposable
     /// <summary>Save files that arrive from now on in another folder (beta.10: the folder setting, a folder per computer).
     /// A file already arriving finishes where it started.</summary>
     public void SetDownloadDir(string dir) => _q.Post(() => Config.DownloadDir = dir);
+
+    /// <summary>This computer's addresses changed (beta.13): tell the partner now if it is connected, and in every later hello.</summary>
+    public void SetAdvertise(string[] addrs) => _q.Post(() =>
+    {
+        if (addrs.SequenceEqual(Config.Advertise)) return;
+        Config.Advertise = addrs;
+        if (_linkUp && _link is { } l && addrs.Length > 0) l.SendText(Frame.Addresses(addrs).Json);
+    });
 
     /// <summary>Send the clipboard (beta.10): straight away, only while connected and only to a side with the "clip" cap.
     /// Never queued. Calls back whether it went out.</summary>

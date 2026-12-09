@@ -106,11 +106,16 @@ public sealed class Hub : IDisposable
     bool _stopped;
     int? _boundPort;
 
-    sealed class Tag(string id) { public string Id = id; }
+    /// <summary>Live goes false when the partner is forgotten: a stopping Session's events then belong to no one (beta.13).</summary>
+    sealed class Tag(string id) { public string Id = id; public bool Live = true; }
+    /// <summary>What this computer gives partners that dial it as its addresses (starts as Config.Advertise; SetAdvertise).</summary>
+    string[] _addrs;
+    /// <summary>Ids whose older pairing was just replaced (Remove(id, replaced: true)); the new pairing's rename to it follows.</summary>
+    readonly HashSet<string> _replaced = [];
 
     public Hub(HubConfig config, IEnumerable<Partner> partners, Action<HubEvent> handler)
     {
-        Config = config; _handler = handler;
+        Config = config; _handler = handler; _addrs = config.Advertise;
         foreach (var p in partners) { _partners[p.Id] = p; _order.Add(p.Id); }
     }
 
@@ -175,8 +180,9 @@ public sealed class Hub : IDisposable
         if (_perComputer && _sessions.TryGetValue(id, out var s)) s.SetDownloadDir(FolderFor(id));
     }
 
-    /// <summary>Forget a partner: its Session stops and its secret is no longer accepted.</summary>
-    public void Remove(string id)
+    /// <summary>Forget a partner: its Session stops and its secret is no longer accepted. replaced: a new pairing with the same
+    /// computer takes this id next (PairingBook.Effect.HubReplaced), so the old one leaves without a word.</summary>
+    public void Remove(string id, bool replaced = false)
     {
         var old = _q.Sync(() =>
         {
@@ -187,11 +193,23 @@ public sealed class Hub : IDisposable
             foreach (var (k, h) in _items.Where(i => i.Value.To.Contains(id)).ToList())   // nothing more is owed to a forgotten partner
                 _items[k] = h with { To = [.. h.To.Where(t => t != id)], States = h.States.Where(x => x.Key != id).ToDictionary() };
             ScheduleSave();
+            if (_tags.Remove(id, out var t)) t.Live = false;   // its Session's last events ("stopped") are not this partner's any more
+            if (replaced) _replaced.Add(id);
             _sessions.Remove(id, out var o); return o;
         });
         old?.Stop();
-        _q.Post(() => { RefreshAdvert(); _handler(new HubEvent.Disconnected(id, "forgotten")); });
+        _q.Post(() => { RefreshAdvert(); if (!replaced) _handler(new HubEvent.Disconnected(id, "forgotten")); });
     }
+
+    /// <summary>This computer's addresses changed (it moved to another network): partners that dial it get the new list now, and
+    /// with every later hello (beta.13; it used to give out the addresses it had when it started).</summary>
+    public void SetAdvertise(string[] addrs) => _q.Post(() =>
+    {
+        if (addrs.SequenceEqual(_addrs)) return;
+        _addrs = addrs;
+        foreach (var id in _order)
+            if (_partners.TryGetValue(id, out var p) && !p.Connects && _sessions.TryGetValue(id, out var s)) s.SetAdvertise(addrs);
+    });
 
     /// <summary>Change a partner's id to its real device id, keeping its link.</summary>
     public void Rename(string oldId, string newId) => _q.Post(() =>
@@ -225,6 +243,9 @@ public sealed class Hub : IDisposable
             }
             SendOwed(newId, back);
         }
+        // Pairing again: the older pairing's link may have dropped just before it was replaced, and its Disconnected (same id)
+        // reaches the window after the new pairing's Connected. Say it again now, after it (beta.13).
+        if (_replaced.Remove(newId) && _up.Contains(newId) && _partners.TryGetValue(newId, out var np)) _handler(new HubEvent.Connected(newId, np.Name));
         ScheduleSave();
     });
 
@@ -445,13 +466,13 @@ public sealed class Hub : IDisposable
         var sc = new SessionConfig
         {
             Token = p.Secret, Name = Config.Name, DownloadDir = FolderFor(id), AppVersion = Config.AppVersion, LatestKnown = Config.LatestKnown,
-            DeviceId = Config.DeviceId, RekeyOnPair = pairing && !p.Connects, External = !p.Connects, Advertise = p.Connects ? [] : Config.Advertise,
+            DeviceId = Config.DeviceId, RekeyOnPair = pairing && !p.Connects, External = !p.Connects, Advertise = p.Connects ? [] : _addrs,
         };
         if (Config.Tune != null) sc = Config.Tune(sc);
         Role role = p.Connects ? new Role.Dial(p.Hosts, p.Port ?? Config.Port) : new Role.Listen(0);
         var tag = new Tag(id);
         _tags[id] = tag;
-        var s = new Session(role, sc, e => FromSession(tag.Id, e), queue: _q);
+        var s = new Session(role, sc, e => { if (tag.Live) FromSession(tag.Id, e); }, queue: _q);
         _sessions[id] = s;
         if (partials is { Count: > 0 }) s.AdoptPartials(partials);
         s.Start();

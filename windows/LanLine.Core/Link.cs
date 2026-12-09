@@ -65,7 +65,14 @@ sealed class Link
         to.CancelAfter(timeout);
         try
         {
-            await ws.ConnectAsync(new Uri($"ws://{host}:{port}/lan-line"), to.Token).ConfigureAwait(false);
+            // Every Lan-Line listener is IPv4, and a .local name often resolves to IPv6 first: dial its IPv4 address (beta.13).
+            var target = host;
+            if (!IPAddress.TryParse(host, out _))
+            {
+                var v4 = (await Dns.GetHostAddressesAsync(host, AddressFamily.InterNetwork, to.Token).ConfigureAwait(false)).FirstOrDefault();
+                if (v4 != null) target = v4.ToString();
+            }
+            await ws.ConnectAsync(new Uri($"ws://{target}:{port}/lan-line"), to.Token).ConfigureAwait(false);
         }
         catch (Exception e)
         {

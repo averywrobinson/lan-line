@@ -104,9 +104,13 @@ public final class Hub: @unchecked Sendable {
     private var advert: BonjourAdvert?
     #endif
     private var advertHost: String?
+    /// What this computer gives partners that dial it as its addresses (starts as `config.advertise`; `setAdvertise`).
+    private var advertise: [String]
+    /// Ids whose older pairing was just replaced (`remove(_, replaced: true)`); the new pairing's rename to it follows.
+    private var replacedIDs = Set<String>()
 
     public init(config: HubConfig, partners: [Partner], handler: @escaping @Sendable (HubEvent) -> Void) {
-        self.config = config; self.handler = handler
+        self.config = config; self.handler = handler; self.advertise = config.advertise
         for p in partners { self.partners[p.id] = p; order.append(p.id) }
     }
 
@@ -175,8 +179,9 @@ public final class Hub: @unchecked Sendable {
         if perComputer { sessions[id]?.setDownloadDir(folder(for: id)) }
     }
 
-    /// Forget a partner: its Session stops and its secret is no longer accepted.
-    public func remove(_ id: String) {
+    /// Forget a partner: its Session stops and its secret is no longer accepted. `replaced`: a new pairing with the
+    /// same computer takes this id next (`PairingBook.Effect.hubReplaced`), so the old one leaves without a word.
+    public func remove(_ id: String, replaced: Bool = false) {
         let old: Session? = queue.sync {
             partners[id] = nil; order.removeAll { $0 == id }; up.remove(id)
             dropRoutes(id)
@@ -186,10 +191,12 @@ public final class Hub: @unchecked Sendable {
                 h.states[id] = nil; h.to.removeAll { $0 == id }; items[k] = h
             }
             scheduleSave()
+            tags.removeValue(forKey: id)?.live = false   // its Session's last events ("stopped") are not this partner's any more
+            if replaced { replacedIDs.insert(id) }
             return sessions.removeValue(forKey: id)
         }
         old?.stop()
-        queue.async { self.refreshAdvert(); self.handler(.disconnected(partner: id, reason: "forgotten")) }
+        queue.async { self.refreshAdvert(); if !replaced { self.handler(.disconnected(partner: id, reason: "forgotten")) } }
     }
 
     /// Change a partner's id to its real device id (learned from its hello), keeping its link.
@@ -220,7 +227,22 @@ public final class Hub: @unchecked Sendable {
                 }
                 self.sendOwed(new, back)
             }
+            // Pairing again: the older pairing's link may have dropped just before it was replaced, and its "disconnected"
+            // (same id) reaches the window after the new pairing's "connected". Say it again now, after it (beta.13).
+            if self.replacedIDs.remove(new) != nil, self.up.contains(new), let n = self.partners[new]?.name {
+                self.handler(.connected(partner: new, name: n))
+            }
             self.scheduleSave()
+        }
+    }
+
+    /// This computer's addresses changed (it moved to another network): partners that dial it get the new list now,
+    /// and with every later hello (beta.13; it used to give out the addresses it had when it started).
+    public func setAdvertise(_ addrs: [String]) {
+        queue.async {
+            guard addrs != self.advertise else { return }
+            self.advertise = addrs
+            for id in self.order where self.partners[id]?.connects == false { self.sessions[id]?.setAdvertise(addrs) }
         }
     }
 
@@ -517,19 +539,20 @@ public final class Hub: @unchecked Sendable {
         sc.appVersion = config.appVersion; sc.latestKnown = config.latestKnown; sc.deviceID = config.deviceID
         sc.rekeyOnPair = pairing && !p.connects
         sc.external = !p.connects
-        sc.advertise = p.connects ? [] : config.advertise
+        sc.advertise = p.connects ? [] : advertise
         config.tune?(&sc)
         let role: Role = p.connects ? .dialer(hosts: p.hosts, port: p.port ?? config.port) : .listener(port: 0)
         let tag = PartnerTag(id)
         tags[id] = tag
-        let s = Session(role: role, config: sc, queue: queue) { [weak self] e in self?.fromSession(tag.id, e) }
+        let s = Session(role: role, config: sc, queue: queue) { [weak self] e in if tag.live { self?.fromSession(tag.id, e) } }
         sessions[id] = s
         if !partials.isEmpty { s.adopt(partials: partials) }
         s.start()
     }
 
     /// Which partner a Session's events belong to; `rename` changes it in place.
-    private final class PartnerTag: @unchecked Sendable { var id: String; init(_ id: String) { self.id = id } }
+    /// `live` goes false when the partner is forgotten: a stopping Session's events then belong to no one (beta.13).
+    private final class PartnerTag: @unchecked Sendable { var id: String; var live = true; init(_ id: String) { self.id = id } }
     private var tags: [String: PartnerTag] = [:]
 
     private func fromSession(_ id: String, _ e: SessionEvent) {

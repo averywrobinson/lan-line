@@ -15,7 +15,10 @@ public struct PairingBook: Sendable {
     /// What the app must do after an event, in this order.
     public enum Effect: Sendable, Equatable {
         case save                               // write config.json
-        case hubRemove(String)                  // stop that partner's Session (an older pairing with the same computer)
+        case hubRemove(String)                  // stop that partner's Session (it was forgotten)
+        /// An older pairing with the same computer, replaced by the one that just connected and takes its id: stop
+        /// its Session without reporting it gone (beta.13: that report arrived after the new pairing's "connected").
+        case hubReplaced(String)
         case hubRename(String, String)          // re-key a partner by its device id
         case finished(Partner)                  // the pairing in progress connected and is saved
         case renamedLocally(String, String)     // the window's list should follow (old id, new id)
@@ -58,7 +61,7 @@ public struct PairingBook: Sendable {
             // An older pairing with this same computer is replaced by this one.
             if let old = config.peers.first(where: { $0.id == d }) {
                 config.forget(old.id)
-                fx += [.hubRemove(old.id)]
+                fx += [.hubReplaced(old.id)]
             }
             if pending?.id == p { pending?.id = d }
             if let i = config.peers.firstIndex(where: { $0.id == p }) { config.peers[i].id = d; fx.append(.save) }
@@ -84,7 +87,11 @@ public struct PairingBook: Sendable {
                 var out: [String] = []
                 let ordered = (a.first.map { hosts.first != $0 } ?? false) ? a + hosts : hosts + a   // a moved partner's new address first
                 for x in ordered where !out.contains(x) { out.append(x) }
-                out = Array(out.prefix(6))
+                // The .local name finds the computer on any network, so it always stays (beta.13: a Mac that started
+                // on another network sent six addresses from there, and the cap pushed the name out).
+                let names = out.filter(Session.isLocalHostName).prefix(2)
+                let rest = out.filter { !names.contains($0) }
+                out = Array(rest.prefix(6 - names.count)) + names
                 if out != hosts { config.peers[i].hosts = out; fx.append(.save) }
             }
         default: break

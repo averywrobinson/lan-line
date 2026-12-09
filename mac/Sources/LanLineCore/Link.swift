@@ -82,7 +82,7 @@ final class Link: @unchecked Sendable {
     private func resolveAndConnect(host: String, port: UInt16) {
         DispatchQueue.global(qos: .userInitiated).async { [self] in   // getaddrinfo can block; the link waits for it
             var hints = addrinfo()
-            hints.ai_family = AF_UNSPEC
+            hints.ai_family = AF_INET   // every Lan-Line listener is IPv4; a .local name often resolves to IPv6 first (beta.13)
             hints.ai_socktype = SOCK_STREAM
             var res: UnsafeMutablePointer<addrinfo>?
             let rc = getaddrinfo(host, String(port), &hints, &res)

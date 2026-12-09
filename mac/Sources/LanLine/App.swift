@@ -528,8 +528,14 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         h.start()
         h.startResponder()
         h.startBonjour(host: Bonjour.localHostName())   // beta.12: an iPhone finds this Mac again on a new network
-        // Partners we dial that moved (DHCP) are found again by pair id or device id.
-        let t = Timer(timeInterval: 20, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.model.hub?.findMoved() } }
+        // Partners we dial that moved (DHCP) are found again by pair id or device id; partners that dial this Mac
+        // learn its new addresses when it moved (beta.13: it gave out the ones it had at launch).
+        let t = Timer(timeInterval: 20, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.model.hub?.findMoved()
+                self?.model.hub?.setAdvertise(Bonjour.addresses(Discovery.localAddresses(), host: Bonjour.localHostName()))
+            }
+        }
         RunLoop.main.add(t, forMode: .common)
         rediscover = t
     }
@@ -561,6 +567,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         case .receiveFailed(let p, let n, let r, _) where shouldNotify: notifier.failed(from: model.name(p), name: n, reason: r)
         default: break
         }
+        DebugLog.hub(e) { [model] in model.name($0) }
         model.handle(e)
         // --debug-paste PATH: once connected, put PATH on the clipboard the way Finder's Copy does and run Paste.
         if case .connected = e, !debugPasteDone, let path = options.value("--debug-paste") {
@@ -588,6 +595,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
             model.hub?.remove(id)
             model.partners.removeAll { $0.id == id }
             if model.sendTarget == id { model.sendTarget = nil }
+        case .hubReplaced(let id):   // pairing again: the new pairing takes this id (and stays the send target)
+            model.hub?.remove(id, replaced: true)
+            model.partners.removeAll { $0.id == id }
         case .hubRename(let old, let new): model.hub?.rename(partner: old, to: new)
         case .renamedLocally(let old, let new):
             if let i = model.partners.firstIndex(where: { $0.id == old }) { model.partners[i] = PartnerInfo(id: new, name: model.partners[i].name, up: model.partners[i].up) }

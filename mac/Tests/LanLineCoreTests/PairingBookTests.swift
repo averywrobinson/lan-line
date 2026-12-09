@@ -50,7 +50,7 @@ final class PairingBookTests: XCTestCase {
         var b = book([existing])
         b.begin(Partner(id: "pairing-2", name: "x", secret: "ZZZZZ99999", role: "listen", hosts: []))
         let r = b.handle(.peerDevice(partner: "pairing-2", device: "device-pc01"))
-        XCTAssertEqual(r.effects.first, .hubRemove("device-pc01"))
+        XCTAssertEqual(r.effects.first, .hubReplaced("device-pc01"), "quietly: the new pairing takes its id")
         XCTAssertTrue(r.effects.contains(.hubRename("pairing-2", "device-pc01")))
         _ = b.handle(.connected(partner: "pairing-2", name: "STUDIO-PC"))
         XCTAssertEqual(b.config.peers.count, 1)

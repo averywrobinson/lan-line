@@ -18,6 +18,9 @@ public sealed class PairingBook(DeviceConfig config)
     {
         public sealed record Save : Effect;
         public sealed record HubRemove(string Id) : Effect;
+        /// <summary>An older pairing with the same computer, replaced by the one that just connected and takes its id: stop its
+        /// Session without reporting it gone (beta.13: that report arrived after the new pairing's Connected).</summary>
+        public sealed record HubReplaced(string Id) : Effect;
         public sealed record HubRename(string Old, string New) : Effect;
         public sealed record Finished(Partner Partner) : Effect;
         public sealed record RenamedLocally(string Old, string New) : Effect;
@@ -48,7 +51,7 @@ public sealed class PairingBook(DeviceConfig config)
         {
             case HubEvent.PeerDevice pd when pd.Partner != pd.Device && Session.IsDeviceId(pd.Device):
                 var p = pd.Partner; var d = pd.Device;
-                if (Config.Partner(d) is { } old) { Config.Forget(old.Id); fx.Add(new Effect.HubRemove(old.Id)); }   // an older pairing with this computer
+                if (Config.Partner(d) is { } old) { Config.Forget(old.Id); fx.Add(new Effect.HubReplaced(old.Id)); }   // an older pairing with this computer
                 if (Pending?.Id == p) Pending = Pending with { Id = d };
                 var i = Config.Peers.FindIndex(x => x.Id == p);
                 if (i >= 0) { Config.Peers[i] = Config.Peers[i] with { Id = d }; fx.Add(new Effect.Save()); }   // in place: order kept
@@ -72,7 +75,11 @@ public sealed class PairingBook(DeviceConfig config)
                 break;
             case HubEvent.PeerAddresses pa when Config.Partner(pa.Partner) is { Connects: true } q2:   // a moved partner's new address first
                 var ordered = pa.Addrs.Length > 0 && (q2.Hosts.Length == 0 || q2.Hosts[0] != pa.Addrs[0]) ? pa.Addrs.Concat(q2.Hosts) : q2.Hosts.Concat(pa.Addrs);
-                string[] hosts = [.. ordered.Distinct(StringComparer.OrdinalIgnoreCase).Take(6)];
+                var merged = ordered.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                // The .local name finds the computer on any network, so it always stays (beta.13: a computer that started on
+                // another network sent six addresses from there, and the cap pushed the name out).
+                var names = merged.Where(Session.IsLocalHostName).Take(2).ToList();
+                string[] hosts = [.. merged.Where(x => !names.Contains(x)).Take(6 - names.Count), .. names];
                 if (!hosts.SequenceEqual(q2.Hosts)) { Config.Add(q2 with { Hosts = hosts }); fx.Add(new Effect.Save()); }
                 break;
         }

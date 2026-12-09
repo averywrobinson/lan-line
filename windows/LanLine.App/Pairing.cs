@@ -94,6 +94,7 @@ sealed partial class MainWindow
         {
             if (_hub == null) return;
             if (Discovery.LocalAddresses().FirstOrDefault() != _advertisedIp) StartBonjour();   // a new network: advertise the new address
+            _hub.SetAdvertise([.. Bonjour.Addresses(Discovery.LocalAddresses(), Bonjour.LocalHostName())]);   // and tell partners that dial us (beta.13)
             await _hub.FindMoved();
         };
         _rediscover.Start();
@@ -109,6 +110,9 @@ sealed partial class MainWindow
             case PairingBook.Effect.HubRemove rm:
                 _hub?.Remove(rm.Id); _partners.RemoveAll(x => x.Id == rm.Id);
                 if (_sendTarget == rm.Id) _sendTarget = null;
+                break;
+            case PairingBook.Effect.HubReplaced rp:   // pairing again: the new pairing takes this id (and stays the send target)
+                _hub?.Remove(rp.Id, replaced: true); _partners.RemoveAll(x => x.Id == rp.Id);
                 break;
             case PairingBook.Effect.HubRename rn: _hub?.Rename(rn.Old, rn.New); break;
             case PairingBook.Effect.RenamedLocally rl:

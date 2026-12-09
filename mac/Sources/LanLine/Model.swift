@@ -648,4 +648,20 @@ enum DebugLog {
         if let h = FileHandle(forWritingAtPath: path) { h.seekToEndOfFile(); h.write(Data(l.utf8)); try? h.close() }
         else { try? l.write(toFile: path, atomically: true, encoding: .utf8) }
     }
+
+    /// Connection events, for reconnect reports (beta.13): who connected or dropped and why, what the dialler tried,
+    /// and how many addresses a partner gave (not the addresses).
+    static func hub(_ e: HubEvent, name: (String) -> String) {
+        guard path != nil else { return }
+        switch e {
+        case .listening(let p): write("hub: listening on \(p)")
+        case .connected(let p, let n): write("hub: connected \(n) [\(p.prefix(14))]")
+        case .disconnected(let p, let r): write("hub: disconnected \(name(p)) [\(p.prefix(14))]: \(r)")
+        case .status(let p, let s): write("hub: status \(p.isEmpty ? "-" : name(p)): \(s)")
+        case .peerAddresses(let p, let a): write("hub: \(name(p)) gave \(a.count) addresses\(a.contains(where: Session.isLocalHostName) ? " incl. its .local name" : "")")
+        case .peerDevice(let p, let d): write("hub: \(p.prefix(14)) is device \(d.prefix(14))")
+        case .error(let m): write("hub: error \(m)")
+        default: break
+        }
+    }
 }

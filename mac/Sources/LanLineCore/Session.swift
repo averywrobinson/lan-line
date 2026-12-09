@@ -400,6 +400,15 @@ public final class Session: @unchecked Sendable {
     /// Cut the link now (tests and the cross-machine resume check); it reconnects as after any drop.
     public func dropLink() { queue.async { self.link?.close("dropped") } }
 
+    /// This computer's addresses changed (beta.13): tell the partner now if it is connected, and in every later hello.
+    func setAdvertise(_ addrs: [String]) {
+        queue.async {
+            guard addrs != self.config.advertise else { return }
+            self.config.advertise = addrs
+            if self.linkUp, let l = self.link, !addrs.isEmpty { l.send(text: Frame.addresses(addrs).json) }
+        }
+    }
+
     /// Step off the line and stay away (the iPhone app while its share sheet sends, beta.10): the link is dropped
     /// and nothing dials until `redialNow()`. Queued items wait as they do while the other side is away.
     public func hold() {

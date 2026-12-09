@@ -54,6 +54,9 @@ var tests = new List<(string Name, Func<Task> Body)>
     ("pairing: connected with old id after rename finishes", T.PbOldId), ("pairing: connected before peerDevice", T.PbConnectedFirst),
     ("pairing: late rekey reaches renamed partner", T.PbLateRekey), ("pairing: same computer again replaces it", T.PbRePair),
     ("pairing: legacy partner learns device id", T.PbLegacy), ("pairing through hubs with async delivery", T.PbHubs),
+    ("reconnect: pairing again leaves both sides connected", T.ReconnectRePair), ("reconnect: forget reports one disconnect", T.ReconnectForget),
+    ("reconnect: a name resolving to IPv6 first still connects", T.ReconnectIPv6First), ("reconnect: address merge keeps the .local name", T.ReconnectKeepsLocal),
+    ("reconnect: new addresses reach a connected partner", T.ReconnectNewAddresses),
     ("stage: args checked", T.StageArgs), ("stage: pipe hands paths over", T.StagePipe), ("glass opacity setting", T.GlassOpacity), ("keep running when closed setting", T.KeepRunning), ("arrival notices", T.ArrivalNotices), ("notice links and pipe", T.NoticeLinks), ("unread badge and sign-in value", T.UnreadAndSignIn), ("preview kinds and paging", T.PreviewKinds), ("transfer rate", T.TransferRates), ("progress and cancel: incoming progress", T.IncomingProgress), ("progress and cancel: small file no card", T.SmallFileNoCard), ("progress and cancel: sender cancels", T.SenderCancels), ("progress and cancel: sender cancels, old receiver", T.SenderCancelsOldReceiver), ("progress and cancel: receiver cancels", T.ReceiverCancels), ("progress and cancel: queued item", T.CancelQueued), ("progress and cancel: folder either side", T.FolderCancel), ("shortcuts", T.Shortcuts), ("sounds", T.Sounds), ("arrival sounds", T.ArrivalSounds), ("history and search", T.HistoryAndSearch), ("beta.10 sorts after beta.9", T.TwoDigitBeta), ("clipboard sharing: rules", T.ClipRulesTest), ("clipboard sharing: round trip, never queued", T.ClipRoundTrip), ("clipboard sharing: old partner", T.ClipOldPartner), ("clipboard sharing: during a file", T.ClipMidFile), ("receive options", T.ReceiveOptionsTest), ("receive options: session switches folder", T.SessionSwitchesFolder), ("resume: from where it stopped", T.ResumeWhereStopped), ("resume: older receiver starts over", T.ResumeOldReceiver), ("resume: older sender starts over", T.ResumeOldSender), ("resume: damaged partial caught", T.ResumeDamaged), ("smart items", T.SmartItems), ("pair link", T.PairLinkTest), ("link launch reads no other flags", T.LinkLaunchArgs), ("a big first message from a stranger is dropped", T.BigFirstMessage),
     ("review: folder cancelled between files starts one next item", T.ReviewFolderCancelGap), ("review: finishes where it started", T.ReviewFinishesWhereStarted),
     ("review: resume refused without room", T.ReviewResumeNoRoom), ("review: orphan parts swept", T.ReviewOrphans),
@@ -2100,7 +2103,7 @@ static class T
         var b = Book(Existing);
         b.Begin(new Partner { Id = "pairing-2", Name = "x", Secret = "ZZZZZ99999", Role = "listen" });
         var r = b.Handle(new HubEvent.PeerDevice("pairing-2", "device-pc01"));
-        H.True(r.Effects[0] is PairingBook.Effect.HubRemove { Id: "device-pc01" }, "old pairing's Session goes first");
+        H.True(r.Effects[0] is PairingBook.Effect.HubReplaced { Id: "device-pc01" }, "old pairing's Session goes first, quietly");
         b.Handle(new HubEvent.Connected("pairing-2", "STUDIO-PC"));
         H.True(b.Config.Peers.Count == 1 && b.Config.Peers[0] is { Id: "device-pc01", Secret: "ZZZZZ99999", Role: "listen" }, "replaced, not duplicated");
         return Task.CompletedTask;
@@ -2131,6 +2134,7 @@ static class T
             {
                 if (f is PairingBook.Effect.HubRename rn) a!.Rename(rn.Old, rn.New);
                 if (f is PairingBook.Effect.HubRemove rm) _ = Task.Run(() => a!.Remove(rm.Id));
+                if (f is PairingBook.Effect.HubReplaced rp) _ = Task.Run(() => a!.Remove(rp.Id, replaced: true));
             }
         }));
         a.Start();
@@ -2154,6 +2158,138 @@ static class T
             finally { d.Stop(); }
         }
         finally { a.Stop(); main.Dispose(); }
+    }
+
+    // ---------- beta.13: two reconnect bugs from a real iPhone test (2026-12-08); same as ReconnectTests.swift
+
+    /// <summary>What the window does with Hub events: a PairingBook on a "main" queue, its effects, each partner's up state.</summary>
+    sealed class AppSim
+    {
+        public readonly SerialQueue Main;
+        public readonly PairingBook Book;
+        readonly Dictionary<string, bool> _up = [];
+        public Hub Hub = null!;
+        public AppSim(string tag, Partner peer) { Main = new SerialQueue("sim-" + tag); Book = new PairingBook(new DeviceConfig { DeviceId = "device-sim-" + tag, Peers = [peer] }); }
+        public void Deliver(HubEvent raw) => Main.Post(() => Handle(raw));
+        public bool IsUp(string id) => Main.Sync(() => _up.TryGetValue(id, out var v) && v);
+        public void Begin(Partner p) => Main.Sync(() => { Book.Begin(p); return 0; });
+        public bool Saved(string id) => Main.Sync(() => Book.Pending == null && Book.Config.Peers.Select(x => x.Id).SequenceEqual([id]));
+        void Handle(HubEvent raw)
+        {
+            var (e, fx) = Book.Handle(raw);
+            foreach (var f in fx)
+                switch (f)
+                {
+                    case PairingBook.Effect.HubRemove rm: Hub.Remove(rm.Id); _up.Remove(rm.Id); break;
+                    case PairingBook.Effect.HubReplaced rp: Hub.Remove(rp.Id, replaced: true); _up.Remove(rp.Id); break;
+                    case PairingBook.Effect.HubRename rn: Hub.Rename(rn.Old, rn.New); break;
+                    case PairingBook.Effect.RenamedLocally rl: if (_up.Remove(rl.Old, out var v)) _up[rl.New] = v; break;
+                }
+            if (e is HubEvent.Connected c) _up[c.Partner] = true;
+            if (e is HubEvent.Disconnected d) _up[d.Partner] = false;
+        }
+    }
+
+    /// <summary>Bug 1: pairing again replaced the older pairing (same device id), whose last events arrived after the new pairing's
+    /// Connected under the same id: both windows showed the partner away while the link worked.</summary>
+    public static async Task ReconnectRePair()
+    {
+        var old = Secrets.NewToken(); const string code = "REPAIR1234";
+        var mac = new AppSim("mac", new Partner { Id = "device-phone", Name = "Phone", Secret = old, Role = "listen" });
+        var rm = new HubRec();
+        mac.Hub = new Hub(HubCfg("Mac", "device-mac1"), [.. mac.Book.Config.Peers], e => { rm.Add(e); mac.Deliver(e); });
+        mac.Hub.Start();
+        AppSim? phone = null;
+        try
+        {
+            await H.Until(() => rm.Port != null, "Mac listening", 5);
+            phone = new AppSim("phone", P("device-mac1", "Mac", old, "connect", rm.Port));
+            var ph = phone;
+            ph.Hub = new Hub(HubCfg("Phone", "device-phone"), [.. ph.Book.Config.Peers], ph.Deliver);
+            ph.Hub.Start();
+            await H.Until(() => mac.IsUp("device-phone") && ph.IsUp("device-mac1"), "first pairing up", 10);
+            var mp = new Partner { Id = "pairing-m", Name = "New computer", Secret = code, Role = "listen" };
+            mac.Begin(mp); mac.Hub.Add(mp, pairing: true);
+            var pp = P("pairing-p", "Mac", code, "connect", rm.Port);
+            ph.Begin(pp); ph.Hub.Add(pp, pairing: true);
+            await H.Until(() => mac.Saved("device-phone") && ph.Saved("device-mac1"), "new pairing saved on both", 10);
+            await Task.Delay(1500);   // let every late event land
+            H.True(mac.IsUp("device-phone"), "the Mac shows the iPhone connected");
+            H.True(ph.IsUp("device-mac1"), "the iPhone shows the Mac connected");
+        }
+        finally { mac.Hub.Stop(); phone?.Hub?.Stop(); }
+    }
+
+    /// <summary>Forgetting a computer (not pairing again) still tells the window, once.</summary>
+    public static async Task ReconnectForget()
+    {
+        var s = Secrets.NewToken(); HubRec rl = new(), rd = new();
+        var l = new Hub(HubCfg("RF-L", "device-llll"), [P("device-dddd", "D", s, "listen")], rl.Add);
+        l.Start();
+        Hub? d = null;
+        try
+        {
+            await H.Until(() => rl.Port != null, "listening", 5);
+            d = new Hub(HubCfg("RF-D", "device-dddd"), [P("device-llll", "L", s, "connect", rl.Port)], rd.Add);
+            d.Start();
+            await H.Until(() => rl.Up("device-dddd"), "up", 10);
+            l.Remove("device-dddd");
+            await H.Until(() => rl.All.OfType<HubEvent.Disconnected>().Any(x => x.Partner == "device-dddd" && x.Reason == "forgotten"), "forgotten reported", 5);
+            await Task.Delay(300);
+            H.Eq(1, rl.All.OfType<HubEvent.Disconnected>().Count(x => x.Partner == "device-dddd"), "one disconnect: the stopped Session's own is not passed on");
+        }
+        finally { d?.Stop(); l.Stop(); }
+    }
+
+    /// <summary>Bug 2: a .local name often resolves to IPv6 first, but Lan-Line listens on IPv4 only ("localhost" does the same).</summary>
+    public static async Task ReconnectIPv6First()
+    {
+        var s = Secrets.NewToken(); HubRec rl = new(), rd = new();
+        var l = new Hub(HubCfg("R6-L", "device-l666"), [P("device-d666", "D", s, "listen")], rl.Add);
+        l.Start();
+        Hub? d = null;
+        try
+        {
+            await H.Until(() => rl.Port != null, "listening", 5);
+            d = new Hub(HubCfg("R6-D", "device-d666"), [new Partner { Id = "device-l666", Name = "L", Secret = s, Role = "connect", Hosts = ["localhost"], Port = rl.Port }], rd.Add);
+            d.Start();
+            await H.Until(() => rd.Up("device-l666"), "connected through a name that resolves to ::1 first", 8);
+        }
+        finally { d?.Stop(); l.Stop(); }
+    }
+
+    /// <summary>Bug 2: the saved list keeps the computer's .local name whatever addresses arrive.</summary>
+    public static Task ReconnectKeepsLocal()
+    {
+        var b = Book(new Partner { Id = "device-mac1", Name = "Mac", Secret = Secrets.NewToken(), Role = "connect", Hosts = ["Mac.local", "10.9.0.4"] });
+        b.Handle(new HubEvent.PeerAddresses("device-mac1", ["10.1.0.2", "10.1.0.3", "100.64.0.9", "192.168.64.1", "192.168.65.1", "10.1.0.4", "Mac.local"]));
+        var h = b.Config.Partner("device-mac1")!.Hosts;
+        H.True(h.Length == 6 && h.Contains("Mac.local") && h[0] == "10.1.0.2", "name kept, newest first: " + string.Join(",", h));
+        return Task.CompletedTask;
+    }
+
+    /// <summary>Bug 2: a computer that moved tells a connected partner its new addresses (it gave out the ones it started with).</summary>
+    public static async Task ReconnectNewAddresses()
+    {
+        var s = Secrets.NewToken(); HubRec rl = new(), rd = new();
+        var lc = HubCfg("RA-L", "device-laaa");
+        lc = new HubConfig { Name = lc.Name, DeviceId = lc.DeviceId, DownloadDir = lc.DownloadDir, Port = 0, BindHost = "127.0.0.1", Tune = lc.Tune, Advertise = ["10.0.0.5", "Mac.local"] };
+        var l = new Hub(lc, [P("device-daaa", "D", s, "listen")], rl.Add);
+        l.Start();
+        Hub? d = null;
+        try
+        {
+            await H.Until(() => rl.Port != null, "listening", 5);
+            d = new Hub(HubCfg("RA-D", "device-daaa"), [P("device-laaa", "L", s, "connect", rl.Port)], rd.Add);
+            d.Start();
+            await H.Until(() => rd.All.OfType<HubEvent.PeerAddresses>().Any(p => p.Addrs.SequenceEqual(["10.0.0.5", "Mac.local"])), "first addresses", 10);
+            l.SetAdvertise(["10.7.0.8", "Mac.local"]);
+            await H.Until(() => rd.All.OfType<HubEvent.PeerAddresses>().Any(p => p.Addrs.SequenceEqual(["10.7.0.8", "Mac.local"])), "new addresses", 5);
+            l.SetAdvertise(["10.7.0.8", "Mac.local"]);   // unchanged: nothing more is sent
+            await Task.Delay(400);
+            H.Eq(2, rd.All.OfType<HubEvent.PeerAddresses>().Count(), "two address lists");
+        }
+        finally { d?.Stop(); l.Stop(); }
     }
 
     // ---------- beta.8: Explorer hand-off and the opacity setting

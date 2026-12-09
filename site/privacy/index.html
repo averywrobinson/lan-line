@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Lan-Line Privacy</title>
+  <meta name="description" content="Lan-Line's privacy policy: what the Mac, Windows and iPhone apps send, and to whom." />
+  <link rel="icon" href="../favicon.svg" type="image/svg+xml" />
+  <style>
+    :root { color-scheme: dark; }
+    body { margin: 0; background: #080A0F; color: #CBD5E1; font: 16px/1.65 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif; }
+    main { max-width: 42rem; margin: 0 auto; padding: 56px 16px 80px; }
+    a { color: #7DD3FC; }
+    h1 { color: #F8FAFC; font-size: 2rem; letter-spacing: -0.02em; margin: 0 0 4px; }
+    h2 { color: #F8FAFC; font-size: 1.15rem; margin: 2.2em 0 0.4em; }
+    .meta { color: #94A3B8; font-size: 0.9rem; margin: 0 0 2em; }
+    .lead { color: #E2E8F0; font-size: 1.1rem; }
+    li { margin: 0.35em 0; }
+    .back { display: inline-block; margin-bottom: 28px; font-size: 0.9rem; text-decoration: none; }
+  </style>
+</head>
+<body>
+<main>
+  <a class="back" href="../">← Lan-Line</a>
+  <h1>Privacy</h1>
+  <p class="meta">Lan-Line for Mac, Windows and iPhone · Updated 8 December 2026</p>
+
+  <p class="lead">Lan-Line sends your files and messages only to your own paired computers and phones, over your own network. There are no servers, accounts, analytics, tracking or ads, and the developer receives nothing from the apps.</p>
+
+  <h2>What stays on your devices</h2>
+  <ul>
+    <li><strong>What you send and receive</strong> (text, photos, files, folders) goes straight from one of your devices to another over your local network, encrypted end to end (AES-256-GCM, with fresh keys for every connection). It never passes through a server.</li>
+    <li><strong>History, settings and pairings</strong> are stored only on each device. Nothing is synced or backed up by Lan-Line.</li>
+    <li><strong>Things waiting to be sent</strong> to a device that's away are kept on the sending device until they go out.</li>
+  </ul>
+
+  <h2>What the apps use on your devices</h2>
+  <ul>
+    <li><strong>Local Network</strong> (iPhone and Mac): to find and connect to your paired devices. Each computer announces itself on your network (Bonjour) with its device id, its network name and a short hash per pairing, never a secret, so a device that moved can find it again.</li>
+    <li><strong>Camera</strong> (iPhone): only to scan the pairing QR code your Mac or PC shows. No picture is saved or sent.</li>
+    <li><strong>Photos and files</strong> (iPhone): only the ones you choose to send, from the app or the Share sheet.</li>
+    <li><strong>Share suggestions</strong> (iPhone): your paired computers' names are given to iOS so they can appear in the Share sheet's top row. iOS keeps this on the device; forgetting a computer removes it.</li>
+    <li><strong>Notifications</strong>: shown by your own device when something arrives.</li>
+  </ul>
+
+  <h2>When Lan-Line goes online</h2>
+  <ul>
+    <li><strong>iPhone:</strong> never. The iPhone app only talks to your paired computers.</li>
+    <li><strong>Mac and Windows, checking for updates:</strong> when you ask, or once a day if you turn daily checks on. It reads one small file from this site (<code>version.json</code>) with no ID or query string.</li>
+    <li><strong>Mac and Windows, installing an update:</strong> only when you click Install. It downloads the release from GitHub and checks its signature before using it.</li>
+    <li><strong>Link previews</strong> (Mac and Windows): off unless you turn them on. When on, the computer showing a link fetches that page for its title and picture.</li>
+  </ul>
+
+  <h2>Services run by others</h2>
+  <ul>
+    <li><strong>TestFlight</strong> (iPhone beta): Apple runs TestFlight. If you test the iPhone app through it, Apple may share with the developer what TestFlight provides to developers, such as crash reports, the feedback and screenshots you choose to send, and install and session counts. See <a href="https://www.apple.com/legal/privacy/">Apple's privacy policy</a>.</li>
+    <li><strong>This website</strong> is served by Cloudflare and loads its fonts from Google Fonts, so those services see your IP address when you visit. The site sets no cookies and has no analytics.</li>
+    <li><strong>GitHub</strong> hosts the downloads and the issue tracker; what you post there follows <a href="https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement">GitHub's privacy statement</a>.</li>
+  </ul>
+
+  <h2>Children</h2>
+  <p>Lan-Line collects no personal information from anyone, children included.</p>
+
+  <h2>Changes and contact</h2>
+  <p>Changes to this page are listed in the <a href="https://github.com/averywrobinson/lan-line">source repository</a>. Questions: open an issue at <a href="https://github.com/averywrobinson/lan-line/issues">github.com/averywrobinson/lan-line/issues</a>, or for anything private, a <a href="https://github.com/averywrobinson/lan-line/security/advisories/new">private report</a>.</p>
+</main>
+</body>
+</html>
