@@ -543,16 +543,19 @@ public sealed class Hub : IDisposable
     string[] ListeningPairIds() => [.. _order.Select(id => _partners[id]).Where(p => !p.Connects).Select(p => PairCode.PairId(p.Secret))];
 
     /// <summary>Partners this computer dials that aren't connected: look for them (by pair id or device id), and redial a
-    /// moved one at its new address, reported as PeerAddresses.</summary>
-    public async Task FindMoved(int? port = null, string[]? targets = null, TimeSpan? timeout = null)
+    /// moved one at its new address, reported as PeerAddresses. Returns the ids of lost partners that answered (beta.14,
+    /// the connection-trouble alert).</summary>
+    public async Task<HashSet<string>> FindMoved(int? port = null, string[]? targets = null, TimeSpan? timeout = null)
     {
+        var seen = new HashSet<string>();
         var lost = _q.Sync(() => _order.Select(id => _partners[id]).Where(p => p.Connects && !_up.Contains(p.Id)).ToList());
-        if (lost.Count == 0) return;
+        if (lost.Count == 0) return seen;
         var found = await Discovery.SearchAsync(port ?? Config.Port, timeout, targets).ConfigureAwait(false);
         foreach (var p in lost)
         {
             var pid = PairCode.PairId(p.Secret);
             var hit = found.FirstOrDefault(f => f.PairId == pid || (f.Device != null && f.Device == p.Id));
+            if (hit != null) seen.Add(p.Id);
             if (hit == null || (p.Hosts.Length > 0 && p.Hosts[0] == hit.Host)) continue;
             var q = p with { Hosts = [hit.Host, .. p.Hosts.Where(h => h != hit.Host)] };
             var old = _q.Sync(() =>
@@ -572,6 +575,7 @@ public sealed class Hub : IDisposable
                 else foreach (var k in kept.Values) try { File.Delete(k.Part); } catch (Exception) { }
             });
         }
+        return seen;
     }
 
     // ---------- the shared listener

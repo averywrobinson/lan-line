@@ -85,6 +85,7 @@ sealed partial class MainWindow
         _partners.Clear();
         _partners.AddRange(_device.Peers.Select(p => new PartnerInfo(p.Id, p.Name)));
         _statusText = _device.Peers.Count == 0 ? "Not paired yet" : "Starting…";
+        _watch.Start(_device.Peers.Select(p => p.Id), DateTime.UtcNow);
         _hub.Start();
         _hub.StartResponder();
         StartBonjour();
@@ -95,7 +96,9 @@ sealed partial class MainWindow
             if (_hub == null) return;
             if (Discovery.LocalAddresses().FirstOrDefault() != _advertisedIp) StartBonjour();   // a new network: advertise the new address
             _hub.SetAdvertise([.. Bonjour.Addresses(Discovery.LocalAddresses(), Bonjour.LocalHostName())]);   // and tell partners that dial us (beta.13)
-            await _hub.FindMoved();
+            var seen = await _hub.FindMoved();
+            _watch.Saw(seen, DateTime.UtcNow);
+            CheckTrouble();
         };
         _rediscover.Start();
         RefreshStatus();
@@ -112,9 +115,9 @@ sealed partial class MainWindow
                 if (_sendTarget == rm.Id) _sendTarget = null;
                 break;
             case PairingBook.Effect.HubReplaced rp:   // pairing again: the new pairing takes this id (and stays the send target)
-                _hub?.Remove(rp.Id, replaced: true); _partners.RemoveAll(x => x.Id == rp.Id);
+                _hub?.Remove(rp.Id, replaced: true); _partners.RemoveAll(x => x.Id == rp.Id); _watch.Forget(rp.Id);
                 break;
-            case PairingBook.Effect.HubRename rn: _hub?.Rename(rn.Old, rn.New); break;
+            case PairingBook.Effect.HubRename rn: _hub?.Rename(rn.Old, rn.New); _watch.Forget(rn.Old); break;
             case PairingBook.Effect.RenamedLocally rl:
                 var i = _partners.FindIndex(x => x.Id == rl.Old);
                 if (i >= 0) _partners[i] = _partners[i] with { Id = rl.New };

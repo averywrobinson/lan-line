@@ -57,6 +57,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         else if options.flag("--demo-multi") { Demo.multi(model) }
         else if options.flag("--demo-transfers") { Demo.transfers(model) }
         else if options.flag("--demo-smart") { Demo.smart(model) }
+        else if options.flag("--demo-long") { Demo.long(model) }
+        else if options.flag("--demo-trouble") { Demo.trouble(model) }
         else if options.flag("--demo") { Demo.fill(model, empty: options.flag("--empty")) } else { boot(); model.animateArrivals = true }
         if let id = options.value("--demo-select") { model.selectedID = id }
         if let q = options.value("--demo-search") {   // screenshots: "QUERY" or "QUERY|filter"
@@ -525,6 +527,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         model.hub = h
         model.partners = device.peers.map { PartnerInfo(id: $0.id, name: $0.name) }
         model.status = device.peers.isEmpty ? "Not paired yet" : "Starting…"
+        watch.start(device.peers.map(\.id))
         h.start()
         h.startResponder()
         h.startBonjour(host: Bonjour.localHostName())   // beta.12: an iPhone finds this Mac again on a new network
@@ -532,7 +535,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // learn its new addresses when it moved (beta.13: it gave out the ones it had at launch).
         let t = Timer(timeInterval: 20, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
-                self?.model.hub?.findMoved()
+                self?.model.hub?.findMoved { ids in DispatchQueue.main.async { MainActor.assumeIsolated { self?.watch.saw(ids); self?.checkTrouble() } } }
                 self?.model.hub?.setAdvertise(Bonjour.addresses(Discovery.localAddresses(), host: Bonjour.localHostName()))
             }
         }
@@ -541,6 +544,14 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private var debugPasteDone = false
+    /// The connection-trouble alert's facts (beta.14).
+    private var watch = ConnectionWatch()
+
+    private func checkTrouble() {
+        let f = ConnectionDoctor.Facts(device: "Mac", interfaces: ConnectionDoctor.interfaces(),
+                                       partners: watch.partners(device.peers, up: Set(model.partners.filter(\.up).map(\.id))))
+        model.showTrouble(model.pairing ? nil : ConnectionDoctor.diagnose(f))
+    }
 
     private func event(_ e: HubEvent) {
         if case .received(_, let item) = e {   // a received folder is kept (and cleaned up) as one entry
@@ -551,6 +562,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         let (ev, effects) = book.handle(e)   // event ids follow renames; the pairing in progress finishes here
         for f in effects { apply(f) }
+        watch.handle(ev)
+        if case .connected = ev { checkTrouble() }   // back: the alert goes at once
         if case .updateAvailable(let v, let u) = ev, model.storage.latestVersion != v {   // remember it across launches
             var s = model.storage; s.latestVersion = v; s.latestURL = u; model.storage = s
             try? s.save(to: settingsURL)
@@ -598,7 +611,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         case .hubReplaced(let id):   // pairing again: the new pairing takes this id (and stays the send target)
             model.hub?.remove(id, replaced: true)
             model.partners.removeAll { $0.id == id }
-        case .hubRename(let old, let new): model.hub?.rename(partner: old, to: new)
+            watch.forget(id)
+        case .hubRename(let old, let new): model.hub?.rename(partner: old, to: new); watch.forget(old)
         case .renamedLocally(let old, let new):
             if let i = model.partners.firstIndex(where: { $0.id == old }) { model.partners[i] = PartnerInfo(id: new, name: model.partners[i].name, up: model.partners[i].up) }
             if model.sendTarget == old { model.sendTarget = new }

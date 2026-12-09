@@ -57,6 +57,9 @@ var tests = new List<(string Name, Func<Task> Body)>
     ("reconnect: pairing again leaves both sides connected", T.ReconnectRePair), ("reconnect: forget reports one disconnect", T.ReconnectForget),
     ("reconnect: a name resolving to IPv6 first still connects", T.ReconnectIPv6First), ("reconnect: address merge keeps the .local name", T.ReconnectKeepsLocal),
     ("reconnect: new addresses reach a connected partner", T.ReconnectNewAddresses),
+    ("pasted text: when it becomes a card", T.PastedWhen), ("pasted text: summary and label", T.PastedSummary), ("pasted text: code is monospaced", T.PastedCode),
+    ("doctor: dial outcomes", T.DoctorClassify), ("doctor: quiet, offline, permission, public", T.DoctorFirst), ("doctor: seen, refused, other network", T.DoctorPartner),
+    ("doctor: vpn, unreachable, key, oldest", T.DoctorRest), ("doctor: watch tracks outages", T.DoctorWatch),
     ("stage: args checked", T.StageArgs), ("stage: pipe hands paths over", T.StagePipe), ("glass opacity setting", T.GlassOpacity), ("keep running when closed setting", T.KeepRunning), ("arrival notices", T.ArrivalNotices), ("notice links and pipe", T.NoticeLinks), ("unread badge and sign-in value", T.UnreadAndSignIn), ("preview kinds and paging", T.PreviewKinds), ("transfer rate", T.TransferRates), ("progress and cancel: incoming progress", T.IncomingProgress), ("progress and cancel: small file no card", T.SmallFileNoCard), ("progress and cancel: sender cancels", T.SenderCancels), ("progress and cancel: sender cancels, old receiver", T.SenderCancelsOldReceiver), ("progress and cancel: receiver cancels", T.ReceiverCancels), ("progress and cancel: queued item", T.CancelQueued), ("progress and cancel: folder either side", T.FolderCancel), ("shortcuts", T.Shortcuts), ("sounds", T.Sounds), ("arrival sounds", T.ArrivalSounds), ("history and search", T.HistoryAndSearch), ("beta.10 sorts after beta.9", T.TwoDigitBeta), ("clipboard sharing: rules", T.ClipRulesTest), ("clipboard sharing: round trip, never queued", T.ClipRoundTrip), ("clipboard sharing: old partner", T.ClipOldPartner), ("clipboard sharing: during a file", T.ClipMidFile), ("receive options", T.ReceiveOptionsTest), ("receive options: session switches folder", T.SessionSwitchesFolder), ("resume: from where it stopped", T.ResumeWhereStopped), ("resume: older receiver starts over", T.ResumeOldReceiver), ("resume: older sender starts over", T.ResumeOldSender), ("resume: damaged partial caught", T.ResumeDamaged), ("smart items", T.SmartItems), ("pair link", T.PairLinkTest), ("link launch reads no other flags", T.LinkLaunchArgs), ("a big first message from a stranger is dropped", T.BigFirstMessage),
     ("review: folder cancelled between files starts one next item", T.ReviewFolderCancelGap), ("review: finishes where it started", T.ReviewFinishesWhereStarted),
     ("review: resume refused without room", T.ReviewResumeNoRoom), ("review: orphan parts swept", T.ReviewOrphans),
@@ -2158,6 +2161,126 @@ static class T
             finally { d.Stop(); }
         }
         finally { a.Stop(); main.Dispose(); }
+    }
+
+    // ---------- beta.14: the connection-trouble alert; same cases as ConnectionDoctorTests.swift
+
+    static readonly ConnectionDoctor.Interface DWifi = new("en0", "192.168.1.20", 24), DTail = new("utun4", "100.101.102.103", 32);
+
+    static ConnectionDoctor.Partner DPc(bool seen = false, ConnectionDoctor.Dial? dial = ConnectionDoctor.Dial.TimedOut, double down = 45, bool dials = true, string[]? at = null) =>
+        new("Studio PC", at ?? ["192.168.1.30", "Studio-PC.local"], dials, seen, dial, TimeSpan.FromSeconds(down));
+
+    static ConnectionDoctor.Diagnosis? DDiag(ConnectionDoctor.Interface[] i, ConnectionDoctor.Partner[] p, string device = "Mac", bool denied = false, bool pub = false) =>
+        ConnectionDoctor.Diagnose(new ConnectionDoctor.Facts(device, i, p) { LocalNetworkDenied = denied, PublicNetwork = pub });
+
+    public static Task DoctorClassify()
+    {
+        H.Eq(ConnectionDoctor.Dial.Refused, ConnectionDoctor.Classify("unreachable: Connection refused"), "mac refused");
+        H.Eq(ConnectionDoctor.Dial.Refused, ConnectionDoctor.Classify("unreachable 192.168.1.30: No connection could be made because the target machine actively refused it."), "pc refused");
+        H.Eq(ConnectionDoctor.Dial.TimedOut, ConnectionDoctor.Classify("dial timeout (192.168.1.30)"), "mac timeout");
+        H.Eq(ConnectionDoctor.Dial.TimedOut, ConnectionDoctor.Classify("unreachable 192.168.1.30: dial timeout"), "pc timeout");
+        H.Eq(ConnectionDoctor.Dial.NoRoute, ConnectionDoctor.Classify("unreachable: No route to host"), "no route");
+        H.Eq(ConnectionDoctor.Dial.NoName, ConnectionDoctor.Classify("unreachable: nodename nor servname provided, or not known"), "no name");
+        H.True(ConnectionDoctor.Classify("dialing 192.168.1.30") == null && ConnectionDoctor.Classify("Reconnecting…") == null, "not outcomes");
+        return Task.CompletedTask;
+    }
+
+    public static Task DoctorFirst()
+    {
+        H.True(DDiag([DWifi], [DPc(down: 29)]) == null && DDiag([DWifi], []) == null, "quiet under 30 s");
+        H.Eq(ConnectionDoctor.Problem.Unreachable, DDiag([DWifi], [DPc(down: 30)])?.Problem, "at 30 s");
+        var d = DDiag([], [DPc()]);
+        H.Eq("This Mac isn't connected to a network, so it can't reach Studio PC.", d?.Message, "offline");
+        H.Eq(ConnectionDoctor.Action.OpenNetworkSettings, d?.Action, "offline action");
+        H.Eq(ConnectionDoctor.Action.OpenLocalNetworkSettings, DDiag([DWifi], [DPc(seen: true)], "iPhone", denied: true)?.Action, "permission");
+        H.Eq("This network is set to Public, so Windows blocks Lan-Line. Set it to Private in network settings.", DDiag([DWifi], [DPc()], "PC", pub: true)?.Message, "public");
+        return Task.CompletedTask;
+    }
+
+    public static Task DoctorPartner()
+    {
+        H.Eq("Studio PC is on this network but isn't answering. Its firewall may be blocking Lan-Line.", DDiag([DWifi], [DPc(seen: true)])?.Message, "seen");
+        H.Eq("Studio PC is on this network, but Lan-Line isn't open there.", DDiag([DWifi], [DPc(seen: true, dial: ConnectionDoctor.Dial.Refused)])?.Message, "seen, refused");
+        H.Eq(ConnectionDoctor.Problem.NotRunning, DDiag([DWifi], [DPc(dial: ConnectionDoctor.Dial.Refused)])?.Problem, "refused");
+        H.Eq("This Mac is on 10.0.1.x, but Studio PC was last seen on 192.168.1.x. They may be on different networks.", DDiag([new("en0", "10.0.1.7", 24)], [DPc()])?.Message, "other network");
+        H.Eq(ConnectionDoctor.Problem.Unreachable, DDiag([new("en0", "192.168.0.9", 16)], [DPc()])?.Problem, "a /16 holds it");
+        H.Eq(ConnectionDoctor.Problem.Unreachable, DDiag([DWifi], [DPc(at: ["Studio-PC.local"])])?.Problem, "only a name");
+        return Task.CompletedTask;
+    }
+
+    public static Task DoctorRest()
+    {
+        H.Eq("Tailscale", ConnectionDoctor.VpnName([DWifi, DTail]), "tailscale");
+        H.Eq("A VPN", ConnectionDoctor.VpnName([DWifi, new("ipsec0", "10.8.0.2", 24)]), "a vpn");
+        H.True(ConnectionDoctor.VpnName([DWifi]) == null, "no vpn");
+        H.Eq("Tailscale is on. If it sends all traffic through it, devices on this network can't be reached. Turn it off or allow local network access, then try again.", DDiag([DWifi, DTail], [DPc()])?.Message, "vpn");
+        H.Eq(ConnectionDoctor.Problem.Vpn, DDiag([DTail], [DPc()])?.Problem, "only a tunnel");
+        H.Eq("Can't reach Studio PC. Check that it's on and Lan-Line is open. If it is, this network may keep devices apart (guest networks often do); use your main network.", DDiag([DWifi], [DPc()])?.Message, "unreachable");
+        H.True(DDiag([DWifi], [DPc(dial: null, dials: false)]) == null, "it dials us");
+        H.Eq("unreachable|192.168.1.x/24", DDiag([DWifi], [DPc()])!.Key, "key");
+        H.True(DDiag([DWifi], [DPc()])!.Key != DDiag([new("en0", "192.168.7.2", 16)], [DPc()])!.Key, "key follows the network");
+        var mac = new ConnectionDoctor.Partner("Office Mac", ["192.168.1.40"], true, true, ConnectionDoctor.Dial.TimedOut, TimeSpan.FromSeconds(300));
+        H.Eq("Office Mac is on this network but isn't answering. Its firewall may be blocking Lan-Line.", DDiag([DWifi], [DPc(), mac])?.Message, "oldest");
+        return Task.CompletedTask;
+    }
+
+    public static Task DoctorWatch()
+    {
+        var t0 = new DateTime(2026, 12, 8, 0, 0, 0, DateTimeKind.Utc);
+        var pc = new Partner { Id = "device-pc", Name = "Studio PC", Secret = "s", Role = "connect", Hosts = ["192.168.1.30"] };
+        var w = new ConnectionWatch();
+        var none = new HashSet<string>();
+        w.Start([pc.Id], t0);
+        w.Handle(new HubEvent.Status(pc.Id, "dialing 192.168.1.30"), t0);
+        w.Handle(new HubEvent.Status(pc.Id, "unreachable 192.168.1.30: dial timeout"), t0);
+        var p = w.Partners([pc], none, t0.AddSeconds(40));
+        H.True(p.Count == 1 && p[0] == new ConnectionDoctor.Partner("Studio PC", ["192.168.1.30"], true, false, ConnectionDoctor.Dial.TimedOut, TimeSpan.FromSeconds(40)), "outage");
+        w.Saw([pc.Id], t0.AddSeconds(41));
+        H.True(w.Partners([pc], none, t0.AddSeconds(60))[0].Seen, "seen");
+        H.True(!w.Partners([pc], none, t0.AddSeconds(102))[0].Seen, "stale after 60 s");
+        H.Eq(0, w.Partners([pc], new HashSet<string> { pc.Id }, t0.AddSeconds(60)).Count, "connected: nothing to say");
+        w.Handle(new HubEvent.Connected(pc.Id, "Studio PC"), t0.AddSeconds(70));
+        H.Eq(0, w.Partners([pc], none, t0.AddSeconds(80)).Count, "connected clears");
+        w.Handle(new HubEvent.Disconnected(pc.Id, "closed by peer"), t0.AddSeconds(90));
+        w.Handle(new HubEvent.Disconnected(pc.Id, "closed by peer"), t0.AddSeconds(100));
+        p = w.Partners([pc], none, t0.AddSeconds(130));
+        H.True(p[0].DownFor == TimeSpan.FromSeconds(40) && p[0].LastDial == null, "from the first drop");
+        w.Handle(new HubEvent.Disconnected(pc.Id, "forgotten"), t0.AddSeconds(131));
+        H.Eq(0, w.Partners([pc], none, t0.AddSeconds(200)).Count, "forgotten");
+        return Task.CompletedTask;
+    }
+
+    // ---------- beta.14: long text as a compact card; same cases as PastedTextTests.swift
+
+    public static Task PastedWhen()
+    {
+        H.True(!PastedText.IsLong("hello") && !PastedText.IsLong(new string('a', 1_499)) && PastedText.IsLong(new string('a', 1_500)), "by length");
+        H.True(!PastedText.IsLong(string.Join("\n", Enumerable.Repeat("x", 24))) && PastedText.IsLong(string.Join("\n", Enumerable.Repeat("x", 25))), "by lines");
+        H.True(!PastedText.IsLong(string.Join("\n", Enumerable.Repeat("x", 24)) + "\n"), "a final line break isn't a line");
+        return Task.CompletedTask;
+    }
+
+    public static Task PastedSummary()
+    {
+        var text = "\n\n" + string.Join("\r\n", Enumerable.Range(1, 214).Select(i => $"line {i}")) + "\n";
+        var s = PastedText.Summarize(text);
+        H.Eq(216, s.Lines, "lines");
+        H.Eq(string.Join("\n", Enumerable.Range(1, 6).Select(i => $"line {i}")), s.Preview, "leading blank lines skipped");
+        H.True(!s.LooksLikeCode, "prose");
+        H.Eq("1 line · 3 bytes", PastedText.Summarize("one").Label, "small");
+        H.Eq("1 line · 9.8 KB", PastedText.Summarize(new string('é', 4_900)).Label, "bytes, not characters");
+        H.Eq("1.2 MB", PastedText.Size(1_234_567), "MB");
+        H.Eq("1,204 lines", PastedText.Count(1_204, "line"), "grouped");
+        H.Eq("999 bytes", PastedText.Size(999), "bytes"); H.Eq("1.0 KB", PastedText.Size(1_000), "KB");
+        H.Eq(new string('w', 200) + "…\nnext", PastedText.Summarize(new string('w', 300) + "\nnext").Preview, "long lines cut");
+        return Task.CompletedTask;
+    }
+
+    public static Task PastedCode()
+    {
+        H.True(PastedText.Summarize("func a() {\n    let x = 1;\n    return x\n}\n\nclass B {\n}").LooksLikeCode, "code");
+        H.True(!PastedText.Summarize("Dear Sam,\nthanks for the notes.\nSee you Friday.\nAvery").LooksLikeCode, "prose");
+        return Task.CompletedTask;
     }
 
     // ---------- beta.13: two reconnect bugs from a real iPhone test (2026-12-08); same as ReconnectTests.swift

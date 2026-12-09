@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import LanLineCore
 
 /// The floating message box (design refresh, beta.10): a glass capsule over the feed, with the round send button
 /// inside it. "To:" and staged items float above it in the same glass group.
@@ -66,6 +67,7 @@ struct StagedStrip: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
                     ForEach(model.staged) { item in
+                        if case .pasted(let t) = item.kind { PastedChip(text: t) { model.unstage(item.id) } } else {
                         HStack(spacing: 5) {
                             Image(systemName: icon(item)).font(.system(size: fs(10)))
                             Text(item.label).font(.system(size: fs(11))).lineLimit(1)
@@ -75,6 +77,7 @@ struct StagedStrip: View {
                         .foregroundStyle(p.text)
                         .padding(.horizontal, 8).padding(.vertical, 4)
                         .background(Capsule().fill(p.cardFill).overlay(Capsule().strokeBorder(p.cardStroke, lineWidth: 1)))
+                        }
                     }
                 }
             }
@@ -89,6 +92,7 @@ struct StagedStrip: View {
     private func icon(_ i: StagedItem) -> String {
         switch i.kind {
         case .text: return "text.alignleft"
+        case .pasted: return "doc.plaintext"
         case .path(let u):
             var dir: ObjCBool = false
             return FileManager.default.fileExists(atPath: u.path, isDirectory: &dir) && dir.boolValue ? "folder" : "doc"
@@ -168,6 +172,7 @@ struct MessageField: NSViewRepresentable {
         tv.onFiles = { model.sendFiles($0) }
         tv.onDroppedFiles = { model.sendFiles($0, fromDrop: true) }
         tv.onImage = { model.sendImage($0) }
+        tv.onLongText = { model.stagePasted($0) }
         tv.isOwn = { model.isChipDraggedBack($0) }
         handle.textView = tv
         if !model.draftKeep.isEmpty {   // the window was rebuilt (text size, contrast): put the draft back
@@ -193,6 +198,7 @@ final class InputTextView: NSTextView {
     var onFiles: (([URL]) -> Void)?
     var onDroppedFiles: (([URL]) -> Void)?
     var onImage: ((Data) -> Void)?
+    var onLongText: ((String) -> Void)?
     var isOwn: ((URL) -> Bool)?
 
     override func keyDown(with e: NSEvent) {
@@ -210,6 +216,7 @@ final class InputTextView: NSTextView {
         let pb = NSPasteboard.general
         if let urls = Pasteboards.fileURLs(pb), !urls.isEmpty { onFiles?(urls); return }
         if pb.string(forType: .string) == nil, let png = Pasteboards.png(pb) { onImage?(png); return }
+        if let s = pb.string(forType: .string), PastedText.isLong(s), let card = onLongText { card(s); return }   // a card, not a wall of text (beta.14)
         super.paste(sender)
     }
 

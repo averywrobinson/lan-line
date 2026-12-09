@@ -621,11 +621,14 @@ public final class Hub: @unchecked Sendable {
 
     /// Partners this computer dials that aren't connected: look for them on the LAN (by pair id or device id),
     /// and if one answers from a new address, dial it there. Reports the new address as `.peerAddresses`.
-    public func findMoved(port: UInt16? = nil, targets: [String]? = nil, timeout: TimeInterval = 1.2) {
+    /// `seen` (beta.14, the connection-trouble alert): the ids of lost partners that answered, called on the queue.
+    public func findMoved(port: UInt16? = nil, targets: [String]? = nil, timeout: TimeInterval = 1.2,
+                          seen: (@Sendable (Set<String>) -> Void)? = nil) {
         queue.async {
             let lost = self.order.compactMap { self.partners[$0] }.filter { $0.connects && !self.up.contains($0.id) }
-            guard !lost.isEmpty, !self.stopped else { return }
+            guard !lost.isEmpty, !self.stopped else { seen?([]); return }
             Discovery.search(port: port ?? self.config.port, timeout: timeout, targets: targets, queue: self.queue) { found in
+                seen?(self.answered(lost: lost, found: found))
                 self.redial(lost: lost, found: found)
             }
         }
@@ -633,12 +636,22 @@ public final class Hub: @unchecked Sendable {
 
     /// Computers found some other way (beta.12: the iPhone's Bonjour browser): a lost partner among them is
     /// dialled at the address found, the same as `findMoved` does with UDP answers.
-    public func found(_ peers: [DiscoveredPeer]) {
+    public func found(_ peers: [DiscoveredPeer], seen: (@Sendable (Set<String>) -> Void)? = nil) {
         queue.async {
             let lost = self.order.compactMap { self.partners[$0] }.filter { $0.connects && !self.up.contains($0.id) }
-            guard !lost.isEmpty else { return }
+            guard !lost.isEmpty else { seen?([]); return }
+            seen?(self.answered(lost: lost, found: peers))
             self.redial(lost: lost, found: peers)
         }
+    }
+
+    /// On the queue: the lost partners among what answered (by pair id or device id).
+    private func answered(lost: [Partner], found: [DiscoveredPeer]) -> Set<String> {
+        Set(lost.compactMap { l in
+            guard let p = partners[l.id] else { return nil }
+            let pid = PairCode.pairID(token: p.secret)
+            return found.contains { $0.pairID == pid || ($0.device != nil && $0.device == p.id) } ? p.id : nil
+        })
     }
 
     /// On the queue: match lost partners to what answered (by pair id or device id) and dial the new address first.

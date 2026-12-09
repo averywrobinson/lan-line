@@ -24,13 +24,14 @@ struct Row: Identifiable {
 
 /// Something shared into Lan-Line (Finder → Share), waiting above the message box until the user presses Send.
 struct StagedItem: Identifiable, Equatable {
-    enum Kind: Equatable { case path(URL), text(String) }
+    enum Kind: Equatable { case path(URL), text(String), pasted(String) }   // pasted: a long text pasted into the box (beta.14)
     let id = UUID()
     let kind: Kind
     var label: String {
         switch kind {
         case .path(let u): return u.lastPathComponent
         case .text(let t): return t.count > 40 ? String(t.prefix(40)) + "…" : t
+        case .pasted(let t): return "Pasted text · " + PastedText.summary(t).label
         }
     }
 }
@@ -114,6 +115,16 @@ final class AppModel: ObservableObject {
     @Published var partners: [PartnerInfo] = []
     /// Shared from another app, not sent yet.
     @Published var staged: [StagedItem] = []
+    /// The connection-trouble alert (beta.14), and the alerts hidden with × (by problem and network).
+    @Published var trouble: ConnectionDoctor.Diagnosis?
+    var dismissedTrouble = Set<String>()
+
+    func showTrouble(_ d: ConnectionDoctor.Diagnosis?) {
+        let next = d.flatMap { dismissedTrouble.contains($0.key) ? nil : $0 }
+        if next != trouble { trouble = next; if let n = next { DebugLog.write("trouble: \(n.problem.rawValue): \(n.message)") } }
+    }
+
+    func dismissTrouble() { if let t = trouble { dismissedTrouble.insert(t.key) }; trouble = nil }
     /// Where Send goes: nil = everyone, else a partner id.
     @Published var sendTarget: String?
     var multi: Bool { partners.count >= 2 }
@@ -554,12 +565,20 @@ final class AppModel: ObservableObject {
 
     func unstage(_ id: UUID) { staged.removeAll { $0.id == id } }
 
+    /// A long text pasted into the message box waits above it as a card (beta.14); Send sends it as one text.
+    func stagePasted(_ text: String) { staged.append(StagedItem(kind: .pasted(text))) }
+
     private func sendStaged() {
         let items = staged
         staged = []
         let urls = items.compactMap { if case .path(let u) = $0.kind { return u }; return nil }
         if !urls.isEmpty { sendFiles(urls) }
-        for case .text(let t) in items.map(\.kind) { if let h = hub { upsertOutgoing(h.send(text: t, to: sendTarget)) } }
+        for k in items.map(\.kind) {
+            switch k {
+            case .text(let t), .pasted(let t): if let h = hub { upsertOutgoing(h.send(text: t, to: sendTarget)) }
+            case .path: break
+            }
+        }
     }
 
     func sendFiles(_ urls: [URL], fromDrop: Bool = false) {

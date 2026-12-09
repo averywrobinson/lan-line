@@ -42,6 +42,8 @@ sealed partial class MainWindow : Window
     readonly Dictionary<string, ItemRow> _rows = [];
     // Files and folders from Explorer's Send to (beta.8), shown as chips until Send.
     readonly List<string> _staged = [];
+    /// <summary>Long texts pasted into the box: a card each above it (beta.14), sent as text with Send.</summary>
+    readonly List<string> _pastedTexts = [];
     readonly StackPanel _stagedStrip = new() { Margin = new Thickness(14, 4, 14, 0), Visibility = Visibility.Collapsed };
     readonly WrapPanel _stagedChips = new();
     const int MaxRows = 200;
@@ -189,6 +191,8 @@ sealed partial class MainWindow : Window
         var root = new DockPanel();
         DockPanel.SetDock(header, Dock.Top);
         DockPanel.SetDock(hairline, Dock.Top);
+        var trouble = BuildTroubleBanner();
+        DockPanel.SetDock(trouble, Dock.Top);
         DockPanel.SetDock(composer, Dock.Bottom);
         DockPanel.SetDock(_stagedStrip, Dock.Bottom);
         DockPanel.SetDock(_target, Dock.Bottom);
@@ -198,6 +202,7 @@ sealed partial class MainWindow : Window
         _target.Click += (_, _) => { _target.ContextMenu = TargetMenu(); _target.ContextMenu.PlacementTarget = _target; _target.ContextMenu.IsOpen = true; };
         root.Children.Add(header);
         root.Children.Add(hairline);
+        root.Children.Add(trouble);
         root.Children.Add(composer);
         root.Children.Add(_stagedStrip);
         root.Children.Add(_target);
@@ -414,6 +419,8 @@ sealed partial class MainWindow : Window
     {
         var (e, effects) = _book.Handle(raw);   // event ids follow renames; the pairing in progress finishes here
         foreach (var f in effects) Apply(f);
+        _watch.Handle(e, DateTime.UtcNow);
+        if (e is HubEvent.Connected) Dispatcher.BeginInvoke(CheckTrouble);   // back: the alert goes at once
         switch (e)
         {
             case HubEvent.Listening: if (!_connected) _statusText = _partners.Count == 0 ? "Not paired yet" : $"Waiting for {Away}…"; break;
@@ -605,8 +612,16 @@ sealed partial class MainWindow : Window
     {
         var t = _input.Text;
         var hasText = !string.IsNullOrWhiteSpace(t);
-        if ((!hasText && _staged.Count == 0) || _hub == null || _pairing) return;
-        if (_partners.Count == 0) { if (_staged.Count > 0) Note("Not paired yet: nothing was sent"); return; }
+        if ((!hasText && _staged.Count == 0 && _pastedTexts.Count == 0) || _hub == null || _pairing) return;
+        if (_partners.Count == 0) { if (_staged.Count > 0 || _pastedTexts.Count > 0) Note("Not paired yet: nothing was sent"); return; }
+        if (_pastedTexts.Count > 0)
+        {
+            var texts = _pastedTexts.ToList();
+            _pastedTexts.Clear();
+            RefreshStaged();
+            foreach (var p in texts) UpsertOutgoing(_hub.SendText(p, _sendTarget));
+            if (!hasText && _staged.Count == 0) TickSent();
+        }
         if (_staged.Count > 0)
         {
             var paths = _staged.ToList();
@@ -619,7 +634,7 @@ sealed partial class MainWindow : Window
 
     void RefreshSend()
     {
-        var has = !string.IsNullOrWhiteSpace(_input.Text) || _staged.Count > 0;
+        var has = !string.IsNullOrWhiteSpace(_input.Text) || _staged.Count > 0 || _pastedTexts.Count > 0;
         _send.IsEnabled = has;
         _send.Visibility = has ? Visibility.Visible : Visibility.Collapsed;
     }
@@ -640,6 +655,11 @@ sealed partial class MainWindow : Window
     void RefreshStaged()
     {
         _stagedChips.Children.Clear();
+        foreach (var t in _pastedTexts)
+        {
+            var text = t;
+            _stagedChips.Children.Add(LongText.Chip(text, () => { _pastedTexts.Remove(text); RefreshStaged(); }));
+        }
         foreach (var p in _staged)
         {
             var folder = Directory.Exists(p);
@@ -661,7 +681,7 @@ sealed partial class MainWindow : Window
             chip.SetResourceReference(Border.BorderBrushProperty, "InputStroke");
             _stagedChips.Children.Add(chip);
         }
-        _stagedStrip.Visibility = _staged.Count > 0 && _composer.Visibility == Visibility.Visible ? Visibility.Visible : Visibility.Collapsed;
+        _stagedStrip.Visibility = (_staged.Count > 0 || _pastedTexts.Count > 0) && _composer.Visibility == Visibility.Visible ? Visibility.Visible : Visibility.Collapsed;
         RefreshSend();
     }
 
@@ -723,6 +743,12 @@ sealed partial class MainWindow : Window
                 enc.Save(fs);
             }
             SendFiles([path]);
+        }
+        else if (Clipboard.ContainsText() && Clipboard.GetText() is { } s && PastedText.IsLong(s))
+        {
+            e.Handled = true;   // a card above the box, not a wall of text (beta.14)
+            _pastedTexts.Add(s);
+            RefreshStaged();
         }
     }
 

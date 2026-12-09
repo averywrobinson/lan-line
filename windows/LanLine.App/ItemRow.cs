@@ -80,7 +80,8 @@ sealed class ItemRow
         Border bubble;
         if (!item.IsFile)
         {
-            var tb = SmartContent.Build(item.Text ?? "", owner, out var smartMenu);   // codes, colours, code, links (beta.10)
+            var tb = PastedText.IsLong(item.Text ?? "") ? LongText.Card(item.Text!, item.Incoming, out var smartMenu)   // long text: a card (beta.14)
+                : SmartContent.Build(item.Text ?? "", owner, out smartMenu);   // codes, colours, code, links (beta.10)
             MainWindow.Automation(tb, item.Incoming ? "Received text" : "Sent text");
             var side = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0) };
             side.Children.Add(copy);
@@ -291,7 +292,7 @@ sealed class ItemRow
     {
         try
         {
-            if (!_item.IsFile) Clipboard.SetText(SmartText.Code(_item.Text ?? "")?.Body ?? _item.Text ?? "");   // code: without the fences
+            if (!_item.IsFile) Clipboard.SetText(PastedText.IsLong(_item.Text ?? "") ? _item.Text! : SmartText.Code(_item.Text ?? "")?.Body ?? _item.Text ?? "");   // code: without the fences; a long text: all of it
             else if (_item.Path is { } p) Clipboard.SetFileDropList([p]);
         }
         catch (Exception) { /* clipboard busy: the user can click again */ }

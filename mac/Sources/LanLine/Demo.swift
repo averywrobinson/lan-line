@@ -93,6 +93,30 @@ enum Demo {
         }
     }
 
+    /// `--demo-long`: long texts as cards (beta.14): code received, a long note sent, and a long paste waiting above the box.
+    static func long(_ m: AppModel) {
+        fill(m)
+        let code = (1...120).map { i in i % 6 == 0 ? "}" : i % 6 == 1 ? "func step\(i)(_ x: Int) -> Int {" : "    let v\(i) = x * \(i) + \(i % 7);   // step \(i)" }.joined(separator: "\n")
+        let note = (1...40).map { "Paragraph \($0): the quarterly plan moves the launch to March, keeps the beta open, and asks every tester for one note a week." }.joined(separator: "\n")
+        m.rows = [
+            Row(id: "l0", item: Item(id: "l0", kind: .text("Here's the build script from the PC"), incoming: true, state: .received)),
+            Row(id: "l1", item: Item(id: "l1", kind: .text(code), incoming: true, state: .received)),
+            Row(id: "l2", item: Item(id: "l2", kind: .text(note), incoming: false, state: .delivered)),
+        ]
+        m.stagePasted(note)
+    }
+
+    /// `--demo-trouble`: the connection-trouble alert (beta.14) over a feed whose partner is out of reach.
+    static func trouble(_ m: AppModel) {
+        fill(m)
+        m.connected = false
+        m.status = "Reconnecting…"
+        var f = ConnectionDoctor.Facts(device: "Mac", interfaces: [.init(name: "en0", addr: "10.0.1.7", prefix: 24)],
+                                       partners: [.init(name: "Studio PC", addresses: ["192.168.1.30"], dials: true, seen: false, lastDial: .timedOut, downFor: 45)])
+        f.localNetworkDenied = false
+        m.showTrouble(ConnectionDoctor.diagnose(f))
+    }
+
     static func fill(_ m: AppModel, empty: Bool = false) {
         m.connected = true
         m.peer = "Studio PC"

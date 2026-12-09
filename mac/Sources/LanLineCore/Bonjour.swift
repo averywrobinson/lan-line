@@ -114,6 +114,8 @@ public final class BonjourBrowser: @unchecked Sendable {
     private let queue: DispatchQueue
     /// The latest results, for callers that retry on a timer.
     public private(set) var latest: [DiscoveredPeer] = []
+    /// The iPhone's Local Network permission is off: the browser waits with "policy denied" (beta.14, the trouble alert).
+    public private(set) var denied = false
 
     public init(queue: DispatchQueue, found: @escaping @Sendable ([DiscoveredPeer]) -> Void) {
         self.queue = queue
@@ -123,7 +125,19 @@ public final class BonjourBrowser: @unchecked Sendable {
             self?.latest = peers
             found(peers)
         }
+        browser.stateUpdateHandler = { [weak self] state in
+            switch state {
+            case .waiting(let e), .failed(let e): self?.denied = Self.isPolicyDenied(e)
+            case .ready: self?.denied = false
+            default: break
+            }
+        }
         browser.start(queue: queue)
+    }
+
+    static func isPolicyDenied(_ e: NWError) -> Bool {
+        if case .dns(let code) = e { return code == -65570 }   // kDNSServiceErr_PolicyDenied
+        return false
     }
 
     static func peers(_ r: NWBrowser.Result) -> [DiscoveredPeer] {

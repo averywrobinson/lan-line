@@ -14,6 +14,9 @@ struct ContentView: View {
         // fade out as they reach the title, which stays plain text. No hairline: the fade is the edge.
         VStack(spacing: 0) {
             Header(model: model)
+            if let t = model.trouble, !model.pairing, !model.showingSettings {
+                TroubleBanner(diagnosis: t) { model.dismissTrouble() }.transition(.opacity)
+            }
             if model.showingSettings {
                 SettingsView(model: model)
             } else if model.pairing {
@@ -36,6 +39,7 @@ struct ContentView: View {
         .animation(.easeOut(duration: 0.15), value: model.showingTour)
         .animation(.easeOut(duration: 0.15), value: model.showingShortcuts)
         .animation(.easeOut(duration: 0.15), value: model.searchOpen)
+        .animation(.easeOut(duration: 0.2), value: model.trouble)
         .onDrop(of: [UTType.fileURL], isTargeted: $model.dropTargeted) { providers in
             NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)   // one light click on Force Touch trackpads
             for prov in providers {
@@ -192,6 +196,7 @@ private struct RowView: View {
                 HStack(spacing: 0) {
                     if !item.incoming { Spacer(minLength: 44) }
                     switch item.kind {
+                    case .text(let t) where PastedText.isLong(t): LongTextCard(item: item, text: t, selected: model.selectedID == item.id)
                     case .text(let t): TextBubble(item: item, text: t, selected: model.selectedID == item.id, model: model)
                     case .file(let name, let size, let url): FileCard(item: item, name: name, size: size, url: url, model: model)
                     case .folder(let name, let count, let size, let url): FileCard(item: item, name: name, size: size, url: url, model: model, count: count)
@@ -360,6 +365,60 @@ private struct TextBubble: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("\(item.incoming ? "Received" : "Sent") text: \(text)")
+    }
+}
+
+/// A long text in the feed (beta.14): its size, the first lines fading out, and Show all / Copy / Save.
+private struct LongTextCard: View {
+    let item: Item
+    let text: String
+    var selected = false
+    @State private var expanded = false
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let p = Palette.of(scheme)
+        let s = PastedText.summary(text)
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 6) {
+                Image(systemName: "doc.plaintext").font(.system(size: fs(11))).foregroundStyle(p.textSecondary)
+                Text("Text · \(s.label)").font(.system(size: fs(11)).monospacedDigit()).foregroundStyle(p.textSecondary)
+                Spacer(minLength: 8)
+                CopyButton { Clip.copy(text: text) }
+                if !item.incoming { StateMark(state: item.state) }
+            }
+            if expanded {
+                ScrollView {
+                    Text(LongText.shown(text)).font(LongText.font(code: s.looksLikeCode)).foregroundStyle(p.text)
+                        .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxHeight: 360)
+            } else {
+                Text(s.preview).font(LongText.font(code: s.looksLikeCode)).foregroundStyle(p.text)
+                    .lineLimit(PastedText.previewLines)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .mask(LinearGradient(stops: [.init(color: .black, location: 0), .init(color: .black, location: 0.55),
+                                                 .init(color: .black.opacity(s.lines > PastedText.previewLines ? 0.15 : 1), location: 1)],
+                                         startPoint: .top, endPoint: .bottom))
+            }
+            HStack(spacing: 14) {
+                Button(expanded ? "Show less" : "Show all") {
+                    if reduceMotion { expanded.toggle() } else { withAnimation(.easeOut(duration: 0.18)) { expanded.toggle() } }
+                }
+                Button("Save…") { LongText.save(text, name: item.incoming ? "Received text.txt" : "Sent text.txt") }
+            }
+            .buttonStyle(.link)
+            .font(.system(size: fs(11)))
+        }
+        .padding(.leading, 13).padding(.trailing, 9).padding(.vertical, 9)
+        .frame(maxWidth: 520, alignment: .leading)
+        .background(BubbleBackground(incoming: item.incoming))
+        .overlay {
+            if selected { RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(p.accent, lineWidth: 2).allowsHitTesting(false) }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("\(item.incoming ? "Received" : "Sent") text, \(s.label)")
     }
 }
 
